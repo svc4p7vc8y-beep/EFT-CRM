@@ -5,6 +5,7 @@ require __DIR__ . '/bootstrap.php';
 require __DIR__ . '/chat.php';
 require __DIR__ . '/avito.php';
 require __DIR__ . '/max_media.php';
+require_once __DIR__ . '/max_alerts.php';
 
 crm_headers();
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
@@ -97,6 +98,19 @@ if ($action === 'connectors.avito.webhook' && $method === 'POST') {
         }
     } catch (Throwable $error) { error_log('EFT CRM Avito webhook failed: '.$error->getMessage()); crm_json(['ok'=>false],503); }
     crm_json(['ok'=>true]);
+}
+
+if ($action === 'connectors.max.click' && $method === 'POST') {
+    $origin = (string)($_SERVER['HTTP_ORIGIN'] ?? '');
+    if (!in_array($origin, ['https://eftsip.ru', 'https://www.eftsip.ru'], true)) {
+        crm_json(['ok' => false], 403);
+    }
+    header('Access-Control-Allow-Origin: ' . $origin);
+    header('Vary: Origin');
+    $config = crm_integration_config('max');
+    if (empty($config['enabled']) || empty($config['bot_token'])) crm_json(['ok' => false], 404);
+    if (!crm_max_queue_alert('click')) crm_json(['ok' => false], 503);
+    crm_json(['ok' => true], 202);
 }
 
 if ($action === 'connectors.max.public' && $method === 'GET') {
@@ -235,6 +249,7 @@ if ($action === 'connectors.max.webhook' && $method === 'POST') {
     $insert->execute([$eventId, $siteId === false ? null : $siteId, mb_substr($mid, 0, 255), mb_substr($text !== '' ? $text : 'Фото', 0, 20000), $metadata, date('Y-m-d H:i:s', $occurredAt)]);
     if ($insert->rowCount()) {
         crm_db()->exec("UPDATE crm_settings SET setting_value=CAST(setting_value AS UNSIGNED)+1 WHERE setting_key='workspace_revision'");
+        crm_max_queue_alert('message');
         try {
             crm_push_notify_site((string)($siteId ?: ''), $eventId);
             crm_push_dispatch(50);
@@ -371,6 +386,8 @@ if ($action === 'notifications.config' && $method === 'GET') {
 
 if ($action === 'notifications.list' && $method === 'GET') {
     $user = crm_user();
+    // Staff polling also drains deferred alerts when the external scheduler is down.
+    crm_max_defer_flush(['message', 'click']);
     crm_json(array_merge(['ok' => true], crm_push_list((int)$user['id'])));
 }
 

@@ -7,7 +7,10 @@ if (PHP_SAPI !== 'cli') {
 }
 
 require __DIR__ . '/bootstrap.php';
+require_once __DIR__ . '/max_alerts.php';
 crm_schema_ensure_v30();
+
+foreach (['message', 'click'] as $kind) crm_max_flush_alert($kind);
 
 try {
     $mail = crm_integration_config('mail');
