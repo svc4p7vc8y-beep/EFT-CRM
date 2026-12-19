@@ -833,9 +833,21 @@ function crm_connector_statuses(): array {
         };
         $detail = $ready ? ($id === 'email' && (string)($config['imap_host'] ?? '') !== '' && (string)($config['imap_password'] ?? '') !== '' ? 'Отправка и приём настроены' : (in_array($id, ['telegram', 'max'], true) ? 'Бот' . ((string)($config['bot_username'] ?? '') !== '' ? ' @' . (string)$config['bot_username'] : '') . ' подключён' : 'Отправка настроена')) : ($enabled ? 'Не хватает параметров' : 'Ожидает настройки');
         if ($id === 'max' && $ready) $detail = 'Токен сохранён · привязано диалогов: ' . count((array)($config['site_chat_ids'] ?? []));
-        if ($id === 'avito' && $ready) $detail = 'Профиль ' . $config['account_id'] . ' · привязано диалогов: ' . count((array)($config['chat_site_ids'] ?? []));
         $linkedSites = in_array($id,['telegram','max','avito'],true) ? array_keys((array)($config['site_chat_ids'] ?? [])) : [];
         if (in_array($id,['max','avito'],true)) { $q=crm_db()->prepare('SELECT DISTINCT site_id FROM crm_communications WHERE channel=? AND site_id IS NOT NULL');$q->execute([$id]);$linkedSites=array_values(array_unique([...$linkedSites,...$q->fetchAll(PDO::FETCH_COLUMN)])); }
+        if ($id === 'avito' && $ready) {
+            $detail = 'Профиль '.$config['account_id'].' · объектов с перепиской '.count($linkedSites);
+            $status = crm_db()->prepare('SELECT setting_value FROM crm_settings WHERE setting_key=?');
+            foreach (['cron'=>'По расписанию','webhook'=>'Событие Авито'] as $source=>$label) {
+                $status->execute(['avito_sync_'.$source.'_'.$config['account_id']]);
+                $entry = json_decode((string)$status->fetchColumn(),true);
+                $detail .= ' · '.$label.' — ';
+                if (empty($entry['time'])) { $detail .= 'нет данных'; continue; }
+                $detail .= date('d.m H:i',(int)$entry['time']);
+                if (empty($entry['ok'])) $detail .= ' (ошибка)';
+                elseif (!empty($entry['skipped'])) $detail .= ' (пропущено '.(int)$entry['skipped'].')';
+            }
+        }
         $result[] = ['id' => $id, 'name' => $definition['name'], 'status' => $ready ? 'active' : ($enabled ? 'error' : 'pending'), 'detail' => $detail,
             'linkedSiteIds' => $linkedSites];
     }

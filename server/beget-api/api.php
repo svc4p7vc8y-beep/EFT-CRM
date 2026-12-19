@@ -91,12 +91,13 @@ if ($action === 'connectors.avito.webhook' && $method === 'POST') {
         if(crm_avito_refresh_contact($siteId,$meta,$chatId)) crm_db()->exec("UPDATE crm_settings SET setting_value=CAST(setting_value AS UNSIGNED)+1 WHERE setting_key='workspace_revision'");
 
         $inserted=crm_avito_import_message($config,$chatId,$message,$meta);
+        crm_avito_record_sync('webhook',$config);
         if ($inserted) {
             crm_avito_greet_new_chat($config,$chatId,$message,$meta);
             crm_db()->exec("UPDATE crm_settings SET setting_value=CAST(setting_value AS UNSIGNED)+1 WHERE setting_key='workspace_revision'");
             try { crm_push_dispatch(2); } catch (Throwable $error) { error_log('EFT CRM Avito notification failed'); }
         }
-    } catch (Throwable $error) { error_log('EFT CRM Avito webhook failed: '.$error->getMessage()); crm_json(['ok'=>false],503); }
+    } catch (Throwable $error) { crm_avito_record_sync('webhook',$config,null); error_log('EFT CRM Avito webhook failed: '.$error->getMessage()); crm_json(['ok'=>false],503); }
     crm_json(['ok'=>true]);
 }
 

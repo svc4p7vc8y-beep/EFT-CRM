@@ -16,9 +16,13 @@ function crm_avito_token(array $config): string {
     return (string)$data['access_token'];
 }
 
+function crm_avito_messenger_url(string $path): string {
+    if (!preg_match('#^/messenger/[a-zA-Z0-9/_?=&%~-]+$#D',$path)) throw new InvalidArgumentException('Недопустимый адрес API Авито.');
+    return 'https://api.avito.ru'.$path;
+}
+
 function crm_avito_request(string $token, string $method, string $path, ?array $body = null): array {
-    if (!preg_match('~^/messenger/[a-zA-Z0-9/_?=&%-]+$~',$path)) throw new InvalidArgumentException('Недопустимый адрес API Авито.');
-    $curl = curl_init('https://api.avito.ru'.$path);
+    $curl = curl_init(crm_avito_messenger_url($path));
     if ($curl === false) throw new RuntimeException('Не удалось подготовить запрос к Авито.');
     $options = [CURLOPT_RETURNTRANSFER=>true,CURLOPT_CONNECTTIMEOUT=>5,CURLOPT_TIMEOUT=>20,CURLOPT_HTTPHEADER=>['Authorization: Bearer '.$token,'Accept: application/json']];
     if ($method === 'POST') { $options[CURLOPT_POST]=true; $options[CURLOPT_HTTPHEADER][]='Content-Type: application/json'; $options[CURLOPT_POSTFIELDS]=json_encode($body ?? [],JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES); }
@@ -30,7 +34,7 @@ function crm_avito_request(string $token, string $method, string $path, ?array $
 }
 
 function crm_avito_chat_id(string $value): string {
-    if (!preg_match('/^[A-Za-z0-9_-]{1,100}$/',$value)) throw new InvalidArgumentException('Некорректный идентификатор диалога Авито.');
+    if (!preg_match('/^[A-Za-z0-9_~-]{1,100}$/D',$value)) throw new InvalidArgumentException('Некорректный идентификатор диалога Авито.');
     return $value;
 }
 
@@ -121,7 +125,7 @@ function crm_avito_media(array $content): array {
 
 function crm_avito_import_message(array $config, string $chatId, array $message, array $metadata = []): bool {
     $id = (string)($message['id'] ?? '');
-    if ($id === '' || strlen($id) > 200 || !preg_match('/^[A-Za-z0-9_-]+$/',$id)) return false;
+    if ($id === '' || strlen($id) > 200 || !preg_match('/^[A-Za-z0-9_~-]+$/D',$id)) return false;
     $sentQuery=crm_db()->prepare("SELECT id FROM crm_communications WHERE channel='avito' AND direction='outgoing' AND JSON_CONTAINS(attachments_json,JSON_OBJECT('kind','avito_sent','id',?)) LIMIT 1");
     $sentQuery->execute([$id]);if($sentQuery->fetchColumn())return false;
     $existingQuery=crm_db()->prepare('SELECT id,attachments_json FROM crm_communications WHERE external_key=? LIMIT 1');
@@ -168,16 +172,30 @@ function crm_avito_import_message(array $config, string $chatId, array $message,
     return $statement->rowCount() > 0;
 }
 
+// Track the scheduler and push callbacks separately. Manual imports must never
+// make a stopped background job look healthy. Do not store customer data here.
+function crm_avito_record_sync(string $source, array $config, ?array $summary = []): void {
+    try {
+        $value = ['time'=>time(), 'ok'=>$summary !== null, 'skipped'=>(int)($summary['skipped'] ?? 0)];
+        $key = 'avito_sync_'.$source.'_'.($config['account_id'] ?? '');
+        crm_db()->prepare('INSERT INTO crm_settings (setting_key,setting_value) VALUES (?,?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)')
+            ->execute([$key,json_encode($value)]);
+    } catch (Throwable) {
+        error_log('EFT CRM: cannot save Avito sync status');
+    }
+}
+
 function crm_avito_sync(array $config, int $chatLimit = 30): array {
     $accountId = (string)($config['account_id'] ?? '');
     if (!preg_match('/^\d{1,20}$/',$accountId)) throw new RuntimeException('Укажите ID профиля Авито.');
     $token=crm_avito_token($config);
     $list=crm_avito_request($token,'GET','/messenger/v2/accounts/'.$accountId.'/chats?limit='.$chatLimit.'&offset=0');
-    $chats=is_array($list['chats'] ?? null) ? $list['chats'] : [];
-    $contactUpdates=0; $imported=0; $processed=0; $metadataMap=is_array($config['chat_metadata'] ?? null)?$config['chat_metadata']:[];
+    if (!is_array($list['chats'] ?? null)) throw new RuntimeException('Авито не вернул список диалогов.');
+    $chats=$list['chats'];
+    $skipped=0; $contactUpdates=0; $imported=0; $processed=0; $metadataMap=is_array($config['chat_metadata'] ?? null)?$config['chat_metadata']:[];
     foreach ($chats as $chat) {
-        if (!is_array($chat)) continue;
-        try { $chatId=crm_avito_chat_id((string)($chat['id'] ?? '')); } catch (Throwable) { continue; }
+        if (!is_array($chat)) { $skipped++; continue; }
+        try { $chatId=crm_avito_chat_id((string)($chat['id'] ?? '')); } catch (InvalidArgumentException) { $skipped++; continue; }
         $meta=crm_avito_chat_metadata($chat,$accountId); $metadataMap[$chatId]=$meta;
         $siteId=(string)($config['chat_site_ids'][$chatId] ?? '') ?: crm_external_conversation_site('avito',$chatId,$meta['sender'],$meta['adTitle']);
         if(crm_avito_refresh_contact($siteId,$meta,$chatId))$contactUpdates++;
@@ -190,7 +208,7 @@ function crm_avito_sync(array $config, int $chatLimit = 30): array {
     $config['chat_metadata']=array_slice($metadataMap,-500,null,true);
     crm_store_private_integration('avito',$config);
     if ($imported || $contactUpdates) crm_db()->exec("UPDATE crm_settings SET setting_value=CAST(setting_value AS UNSIGNED)+1 WHERE setting_key='workspace_revision'");
-    return ['chats'=>$processed,'imported'=>$imported,'contactsUpdated'=>$contactUpdates];
+    return ['chats'=>$processed,'skipped'=>$skipped,'imported'=>$imported,'contactsUpdated'=>$contactUpdates];
 }
 
 function crm_avito_send(array $config, string $chatId, string $text, array $files = []): array {

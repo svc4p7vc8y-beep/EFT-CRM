@@ -31,3 +31,30 @@ test('непривязанный MAX-диалог предлагает отве�
     delete globalThis.localStorage;
   }
 });
+test('Анкета Авито видна до привязки и в карточке, ответ менеджера убирает черновик', async () => {
+  globalThis.localStorage = { getItem: () => null };
+  const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
+  try {
+    const { Communications } = await vite.ssrLoadModule('/src/features/Communications.jsx');
+    const { createDemoState } = await vite.ssrLoadModule('/src/app/model.js');
+    const state = createDemoState();
+    const form = {
+      id: 'demo-form', siteId:'', channel:'avito', direction:'incoming',
+      text: 'Какой дом построить: Из сип-панелей\nКакой будет площадь: 30 м²\nСколько этажей: 1',
+      createdAt:'2099-01-01T01:00:00Z', attachments:[{kind:'avito_chat',id:'u2i-a~b'}],
+    };
+    state.activities.push(form);
+    const render = () => renderToStaticMarkup(React.createElement(Communications, {
+      state, search:'', runtime:{mode:'server',replyUnassigned:assert.fail,sendCommunication:assert.fail},
+    }));
+    assert.match(render(),/Черновик ответа/);
+    form.siteId=state.sites[0].id;
+    assert.match(render(),/Дом из СИП-панелей · 30 м²/);
+    assert.match(render(),/type="button" class="draft-insert"/);
+    state.activities.push({...form, id:'reply',direction:'outgoing',text:'Есть пример планировки?',createdAt:'2099-01-01T01:01:00Z'});
+    assert.doesNotMatch(render(),/Черновик ответа/);
+  } finally {
+    await vite.close();
+    delete globalThis.localStorage;
+  }
+});

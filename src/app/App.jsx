@@ -40,6 +40,7 @@ import '../features/communications.css';
 import './mobile.css';
 import '../features/communications-dialogs.css';
 import './mobile-brand.css';
+import '../features/inbox.css';
 
 const navigation = [
   { id: 'overview', label: 'Обзор', icon: Home }, { id: 'leads', label: 'Заявки', icon: ClipboardList }, { id: 'clients', label: 'Клиенты и объекты', icon: Users }, { id: 'construction', label: 'Строительство', icon: House }, { id: 'communications', label: 'Общение', icon: MessageSquare }, { id: 'chat', label: 'Внутренний чат', icon: MessageCircle },
@@ -225,13 +226,13 @@ export function App({ runtime = { mode: 'demo' } }) {
     setSidebar(false); window.location.hash = 'chat';
   }
   function mutate(action, payload, message = 'Сохранено', awaitSave = false) {
-    if (!liveSession) { const next = command(action, payload); setToast({ text: message, error: false }); return next; }
+    if (!liveSession) { const next = command(action, payload); if (action !== 'communication.read') setToast({ text: message, error: false }); return next; }
     if (coreServerActions.has(action) && !canSaveWorkspace) throw new Error('Для этого действия недостаточно прав. Обратитесь к администратору CRM.');
     if (inventoryServerActions.has(action) && !canSaveInventory) throw new Error('Для изменения закупок и склада нужны права снабжения.');
     const next = applyCommand(state, action, payload);
     if (coreServerActions.has(action) || inventoryServerActions.has(action)) mutationGeneration.current++;
     if (!coreServerActions.has(action) && !inventoryServerActions.has(action)) replace(next);
-    if (!inventoryServerActions.has(action)) setToast({ text: message, error: false });
+    if (!inventoryServerActions.has(action) && action !== 'communication.read') setToast({ text: message, error: false });
     if (coreServerActions.has(action) && runtime.saveWorkspace) {
       const snapshot = { clients: next.clients, sites: next.sites, leads: next.leads, orders: next.orders, tasks: next.tasks, activities: next.activities, constructionStages: next.constructionStages, logistics: next.logistics };
       setServerOverride(snapshot);

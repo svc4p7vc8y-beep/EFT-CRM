@@ -3,12 +3,20 @@ declare(strict_types=1);
 require __DIR__.'/../server/beget-api/avito.php';
 function crm_text(mixed $text,int $limit): string { return mb_substr((string)$text,0,$limit); }
 function check_avito(bool $ok,string $label): void { if (!$ok) throw new RuntimeException($label); }
+$chat = 'u2i-demoA~b_8';
+check_avito(crm_avito_chat_id($chat)===$chat, 'Tilde is a valid part of Avito chat IDs');
+$path = '/messenger/v3/accounts/123/chats/'.rawurlencode($chat).'/messages/?limit=100&offset=0';
+check_avito(crm_avito_messenger_url($path)==='https://api.avito.ru'.$path, 'Sync path accepts a literal tilde');
+foreach (['', '../path','a/b','a?b','a#b','a%2fb',"abc\n",str_repeat('a',101)] as $bad) {
+    try { crm_avito_chat_id($bad); throw new RuntimeException('Invalid chat ID accepted'); }
+    catch (InvalidArgumentException) {}
+}
 $photo=['mime'=>'image/jpeg','name'=>'photo.jpg'];$pdf=['mime'=>'application/pdf','name'=>'Проект.pdf'];
 $calls=[];
 $send=static function(string $path,array $body) use (&$calls): array { $calls[]=[$path,$body];return ['id'=>'sent-'.count($calls)]; };
-$sent=crm_avito_send_parts('123','chat','Текст',[$photo,$pdf],$send,static fn($file)=>'image-12',static fn($file)=>'https://crm.eftsip.ru/download');
+$sent=crm_avito_send_parts('123',$chat,'Текст',[$photo,$pdf],$send,static fn($file)=>'image-12',static fn($file)=>'https://crm.eftsip.ru/download');
 check_avito($sent['error']==='' && count($sent['sentIds'])===3,'All parts must be confirmed');
-check_avito($calls[1][0]==='/messenger/v1/accounts/123/chats/chat/messages/image' && $calls[1][1]===['image_id'=>'image-12'],'Photo must use native image endpoint');
+check_avito($calls[1][0]==='/messenger/v1/accounts/123/chats/u2i-demoA~b_8/messages/image' && $calls[1][1]===['image_id'=>'image-12'],'Photo must use native image endpoint');
 check_avito(str_contains($calls[2][1]['message']['text'],'Проект.pdf') && str_contains($calls[2][1]['message']['text'],'https://crm.eftsip.ru/download'),'Document must include name and download link');
 $calls=[];
 $sent=crm_avito_send_parts('123','chat','',[$photo],$send,static fn($file)=>'image-12',static fn($file)=>'unused');
