@@ -1,0 +1,74 @@
+/* Photos already saved by CRM. Reserve space during lazy loading. */
+.avito-photos {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:3px;
+  width:min(100%,360px); max-width:100%; margin:5px 0;
+  border-radius:12px; overflow:hidden;
+}
+.avito-photos[data-count="1"] {display:block;width:fit-content}
+.avito-photos:not([data-count="1"]) {width:min(370px,58vw);max-width:100%}
+.avito-photos button, .draft-attachments .draft-thumbnail {
+  display:grid; place-items:center; border:0; padding:0; background:var(--dialog-soft,#eef2f4);
+  min-width:0; max-width:100%; cursor:zoom-in; overflow:hidden;
+}
+.avito-photos button:focus-visible,.draft-thumbnail:focus-visible {outline:3px solid #42af76;outline-offset:-3px}
+.avito-photos img {display:block;width:100%;height:100%;object-fit:cover}
+.avito-photos:not([data-count="1"]) button {aspect-ratio:4/3}
+.avito-photos[data-count="3"] button:first-child {grid-column:span 2;aspect-ratio:2/1}
+.avito-photos[data-count="1"] img {width:auto;height:auto;max-width:100%;max-height:min(42dvh,340px);object-fit:contain}
+.photo-unavailable {display:grid;place-items:center;gap:4px;font-size:11px;padding:8px;color:var(--dialog-subtle,#536777)}
+.avito-photos img[hidden],.draft-thumbnail img[hidden],.photo-viewer img[hidden] {display:none}
+.quick-communication.lead-chat-compose.external-compose>select {max-width:min(100%,300px)}
+.lead-chat-compose>.draft-attachments {grid-column:1/-1}
+.draft-attachments {
+  display:flex;align-items:center;gap:8px;padding:3px 0 5px;overflow-x:auto;
+  overscroll-behavior-x:contain;scrollbar-width:thin;max-width:100%;min-width:0;
+}
+.draft-attachments>div {position:relative;flex:none}
+.draft-attachments .draft-photo,.draft-attachments .draft-thumbnail {height:78px;width:78px;border-radius:11px}
+.draft-attachments .draft-thumbnail img {width:100%;height:100%;object-fit:cover}
+.draft-attachments .draft-remove {
+  display:grid;place-items:center;background:rgb(11 22 32 / 80%);border:1px solid #ffffffbd;
+  border-radius:50%;width:26px;height:26px;padding:0;color:white;cursor:pointer;
+}
+.draft-attachments .draft-photo .draft-remove {position:absolute;top:3px;right:3px}
+.draft-attachments .draft-remove::after {content:"";position:absolute;inset:-4px -4px -1px -1px}
+.draft-attachments .draft-document {
+  display:flex;align-items:center;gap:7px;max-width:min(100%,230px);
+  color:var(--dialog-ink);font-size:12px;background:var(--dialog-soft);border:1px solid var(--line);
+  border-radius:10px;padding:7px;
+}
+.draft-attachments .draft-document span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.draft-attachments .draft-document .draft-remove {position:relative;flex:none}
+.draft-attachments .draft-remove:hover {background:#a82e33}
+.draft-attachments .draft-remove:disabled {opacity:.65;cursor:wait}
+body:has(dialog.photo-viewer[open]) {overflow:hidden}
+dialog.photo-viewer {
+  position:fixed;inset:0;width:100%;max-width:none;height:100dvh;max-height:none;
+  margin:0;border:0;background:#0e151af7;color:white;padding:0;overflow:hidden;
+}
+dialog.photo-viewer[open] {display:flex;flex-direction:column}
+.photo-viewer::backdrop {background:#0e151a}
+.photo-viewer header {
+  display:flex;align-items:center;gap:12px;padding:calc(6px + env(safe-area-inset-top)) 12px 6px;
+  background:#182127;font-size:13px;
+}
+.photo-viewer header span {white-space:nowrap;font-variant-numeric:tabular-nums;color:#dce2e6}
+.photo-viewer header strong {flex:1;text-align:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.photo-viewer button {
+  display:grid;place-items:center;flex:none;cursor:pointer;width:44px;height:44px;
+  color:white;border:none;background:#ffffff17;border-radius:50%;padding:0;
+}
+.photo-viewer button:hover {background:#ffffff35}
+.photo-stage {position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;touch-action:pan-y pinch-zoom}
+.photo-stage img {max-width:100%;max-height:100%;object-fit:contain}
+.photo-stage button {position:absolute;left:12px;background:#10182099;top:calc(50% - 22px)}
+.photo-stage .photo-next {left:auto;right:12px}
+.photo-stage .photo-unavailable {color:white;font-size:14px}
+.photo-viewer footer {text-align:center;padding:12px 8px calc(12px + env(safe-area-inset-bottom));font-size:13px;color:#dce2e6}
+@media(max-width:760px) {
+  .draft-attachments .draft-photo,.draft-attachments .draft-thumbnail {width:72px;height:72px}
+  .draft-attachments .draft-remove {width:28px;height:28px}
+  .photo-viewer header {gap:6px;padding-inline:8px}
+  .avito-photos[data-count="1"] img {max-height:min(35dvh,280px)}
+  .avito-photos:not([data-count="1"]) {width:min(360px,74vw)}
+}

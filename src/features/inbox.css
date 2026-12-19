@@ -78,7 +78,7 @@
 .inbox-page .message-composer textarea {min-height:42px}
 .inbox-page .message-composer>.reply-preview span {max-height:40px;overflow:hidden}
 .inbox-page .message-composer>small {display:none}
-.inbox-page .message-composer:has(.composer-files)>small,.inbox-page .internal-compose>small {display:block}
+.inbox-page .message-composer:has(.draft-document)>small,.inbox-page .internal-compose>small {display:block}
 .inbox-quick {font-size:11px;margin:4px 0}
 .inbox-quick .quick-replies {margin-top:6px}
 .inbox-empty {padding:28px;color:var(--dialog-subtle);text-align:center}

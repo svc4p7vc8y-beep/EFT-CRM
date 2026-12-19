@@ -1,7 +1,7 @@
 {
   "name": "eft-crm",
   "private": true,
-  "version": "105.0.0",
+  "version": "106.0.0",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"
