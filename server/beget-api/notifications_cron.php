@@ -35,6 +35,27 @@ try {
     error_log('EFT CRM scheduled Avito sync failed');
 }
 
+// Polling remains independent of push delivery. An automatic repair must
+// never activate greetings or create an additional receiver.
+if (!empty($avito['enabled'])) {
+    try {
+        $token=crm_avito_token($avito);
+        $callback=crm_avito_check_subscription($avito,
+            static fn($path,$body)=>crm_avito_request($token,'POST',$path,$body),
+            empty(crm_avito_greeting_settings()['enabled']));
+        printf("Avito webhook: %s\n",$callback);
+        if (!in_array($callback,['active','restored'],true)) $avitoFailed=true;
+    } catch (Throwable $failure) {
+        $avitoFailed=true;
+        $reason=match ($failure->getMessage()) {
+            'Avito callback key missing'=>'key missing',
+            'Unknown Avito subscription response'=>'unexpected response',
+            default=>'provider request failed',
+        };
+        printf("Avito webhook: %s\n",$reason);
+    }
+}
+
 crm_push_due_reminders();
 crm_push_dispatch(50);
 if ($avitoFailed) exit(1);

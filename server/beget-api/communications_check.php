@@ -25,13 +25,16 @@ foreach (['mail','telegram','max','avito'] as $channel) {
             $token=crm_avito_token($config);$account=(string)$config['account_id'];
             $info=crm_avito_request($token,'POST','/messenger/v1/subscriptions',[]);
             $report[$channel]=['configured'=>true,'connected'=>true,'webhookCount'=>count($info['subscriptions'] ?? [])];
-            $temporary=tempnam(sys_get_temp_dir(),'eft-photo-probe-');
-            try {
-                file_put_contents($temporary,base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII='));
-                crm_avito_upload_image($token,$account,['path'=>$temporary,'mime'=>'image/png','name'=>'eft-upload-check.png']);
-                $report[$channel]['imageUpload']=true;
-            } catch(Throwable $failure) { $report[$channel]['imageUpload']=false;$report[$channel]['uploadError']=$failure->getMessage(); }
-            finally { if(is_file($temporary))unlink($temporary); }
+            // A routine deployment must not upload media to a live account.
+            if (in_array('--test-upload',$argv,true)) {
+                $temporary=tempnam(sys_get_temp_dir(),'eft-photo-probe-');
+                try {
+                    file_put_contents($temporary,base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII='));
+                    crm_avito_upload_image($token,$account,['path'=>$temporary,'mime'=>'image/png','name'=>'eft-upload-check.png']);
+                    $report[$channel]['imageUpload']=true;
+                } catch(Throwable $failure) { $report[$channel]['imageUpload']=false;$report[$channel]['uploadError']=$failure->getMessage(); }
+                finally { if(is_file($temporary))unlink($temporary); }
+            }
             $chats=crm_avito_request($token,'GET','/messenger/v2/accounts/'.$account.'/chats?limit=100&offset=0');$updated=0;
             foreach ($chats['chats'] ?? [] as $chat) {
                 $id=crm_avito_chat_id((string)($chat['id'] ?? ''));

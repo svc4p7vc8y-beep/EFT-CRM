@@ -33,6 +33,30 @@ function crm_avito_request(string $token, string $method, string $path, ?array $
     return is_array($data) ? $data : [];
 }
 
+function crm_avito_callback_url(array $config): string {
+    $secret=(string)($config['webhook_secret'] ?? '');
+    if (!preg_match('/^[a-f0-9]{48}$/D',$secret)) throw new RuntimeException('Avito callback key missing');
+    return 'https://crm.eftsip.ru/api/api.php?action=connectors.avito.webhook&key='.$secret;
+}
+
+// Only restore this CRM's previously configured subscription. Never remove or
+// replace another receiver, or print the callback URL (it contains a secret).
+function crm_avito_check_subscription(array $config, callable $request, bool $restore): string {
+    $url=crm_avito_callback_url($config);
+    $read=static function() use ($request) {
+        $response=$request('/messenger/v1/subscriptions',[]);
+        $entries=$response['subscriptions'] ?? null;
+        if (!is_array($entries) || !array_is_list($entries)) throw new RuntimeException('Unknown Avito subscription response');
+        return $entries;
+    };
+    $subscriptions=$read();
+    if (in_array($url,array_column($subscriptions,'url'),true)) return 'active';
+    if ($subscriptions) return 'different_receiver';
+    if (!$restore || empty($config['enabled'])) return 'missing';
+    $request('/messenger/v3/webhook',['url'=>$url]);
+    return in_array($url,array_column($read(),'url'),true) ? 'restored' : 'unconfirmed';
+}
+
 function crm_avito_chat_id(string $value): string {
     if (!preg_match('/^[A-Za-z0-9_~-]{1,100}$/D',$value)) throw new InvalidArgumentException('Некорректный идентификатор диалога Авито.');
     return $value;

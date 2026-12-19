@@ -1051,7 +1051,7 @@ if ($action === 'connectors.avito.configure' && $method === 'POST') {
     try {
         $token=crm_avito_token($config);
         crm_avito_request($token,'GET','/messenger/v2/accounts/'.$accountId.'/chats?limit=1&offset=0');
-        $url='https://crm.eftsip.ru/api/api.php?action=connectors.avito.webhook&key='.$secret;
+        $url=crm_avito_callback_url($config);
         crm_avito_request($token,'POST','/messenger/v3/webhook',['url'=>$url]);
     } catch (Throwable $error) { crm_json(['ok'=>false,'code'=>'avito_connection_failed','message'=>$error->getMessage()],422); }
     crm_store_private_integration('avito',$config);
