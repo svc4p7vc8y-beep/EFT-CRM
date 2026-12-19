@@ -1,0 +1,56 @@
+.eft-draft-actions,.ai-actions,.eft-assistant nav,.eft-assistant header,.eft-assistant header strong,.eft-assistant footer>div,.ai-knowledge label {
+  display:flex;align-items:center;gap:9px;
+}
+.inbox-page .eft-draft-actions {gap:16px;margin:2px 0 6px;flex-wrap:wrap}
+.inbox-page .eft-draft-actions button {display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:var(--inbox-accent);cursor:pointer;padding:3px 0;background:none;border:none}
+.eft-assistant {width:680px;max-width:94vw;max-height:94dvh}
+.eft-assistant>div {display:flex;flex-direction:column;max-height:92dvh;line-height:1.45}
+.eft-assistant header,.eft-assistant footer {padding:16px 21px;justify-content:space-between}
+.eft-assistant header strong {font-size:20px;letter-spacing:-.3px}
+.eft-assistant header strong svg {color:var(--inbox-accent)}
+.eft-assistant small {display:block;color:var(--dialog-subtle);font-size:12px;margin:3px 0;overflow-wrap:anywhere}
+.eft-assistant nav {padding:0 20px 12px;gap:7px;border-bottom:1px solid var(--line)}
+.eft-assistant nav button,.ai-actions button {font-weight:500;font-size:13px;padding:6px 12px}
+.eft-assistant button[aria-pressed=true] {font-weight:600;box-shadow:inset 0 0 0 1px #78ac7b}
+.eft-assistant .ai-scroll {min-height:0;overflow:auto;overscroll-behavior:contain;padding:16px 21px}
+.eft-assistant .ai-scroll label {font-weight:600;font-size:13px;display:grid;gap:6px;margin:10px 0}
+.eft-assistant .ai-scroll :is(textarea,select,input),.eft-tools select {
+  display:block;font-size:14px;font-weight:400;line-height:1.45;
+  border:1px solid var(--line);padding:10px;background:var(--dialog-surface);color:var(--dialog-ink);border-radius:9px;
+}
+.eft-assistant .ai-scroll :is(textarea,select,input) {min-width:0;width:100%;resize:vertical}
+.eft-assistant .ai-scroll textarea {max-height:44dvh}
+.eft-assistant :is(p,article) {margin:5px 0 12px;overflow-wrap:anywhere;white-space:pre-line}
+.eft-assistant .ai-brief {background:var(--dialog-soft);padding:16px;border-radius:12px}
+.eft-assistant .ai-brief p:last-child {margin-bottom:0}
+.eft-assistant .ai-input summary {font-weight:600;color:var(--inbox-accent);cursor:pointer}
+.eft-assistant .ai-input details[open] small {margin:8px 0}
+.eft-assistant .ai-knowledge label {display:flex;margin-top:0}
+.eft-assistant .ai-knowledge article {border-top:1px solid var(--line);padding:10px 0 0}
+.eft-assistant .ai-knowledge article small:first-child {color:var(--inbox-accent);font-weight:600}
+.eft-assistant .ai-project {display:grid;grid-template-columns:130px minmax(0,1fr);align-items:start;gap:14px;padding-top:14px;border-top:1px solid var(--line);margin:15px 0}
+.ai-project img {width:100%;border-radius:8px}
+.ai-project button {border:1px solid var(--line)}
+.eft-assistant .sales-action {padding:8px 14px;font-size:13px}
+.eft-assistant .ai-actions .sales-action,.eft-assistant footer .sales-action {width:auto;margin:0;flex:none}
+.eft-assistant .ai-settings .ai-actions {margin-top:14px;flex-wrap:wrap}
+.eft-assistant footer {border-top:1px solid var(--line)}
+.eft-assistant footer>div {justify-content:space-between}
+.eft-assistant [role=alert] {color:#bb4826}
+.eft-assistant button:disabled {opacity:.55;cursor:default}
+@media(max-width:600px) {
+  .eft-assistant {width:100%;max-width:100%;max-height:100dvh;border-radius:0}
+  .eft-assistant>div {max-height:100dvh;height:100dvh}
+  .eft-assistant header,.eft-assistant footer,.eft-assistant .ai-scroll {padding:12px 14px}
+  .eft-assistant .ai-scroll {flex:1}
+  .eft-assistant nav {padding:0 12px 10px;gap:5px}
+  .eft-assistant nav button,.ai-actions button {font-size:12px;padding:6px 8px}
+  .eft-assistant .ai-project {grid-template-columns:84px minmax(0,1fr);gap:10px}
+  .eft-assistant header small {max-width:78vw;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+  .eft-tools select {padding:7px;font-size:13px}
+}
+
+.ai-knowledge details {margin:8px 0 14px}
+.ai-knowledge summary {color:var(--inbox-accent);cursor:pointer;font-weight:600}
+.eft-assistant .ai-scroll .ai-scope {display:flex;align-items:center;gap:9px}
+.eft-assistant .ai-scroll .ai-scope input {width:17px;height:17px;flex:none;accent-color:#24632c}

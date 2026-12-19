@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Search, X, ZoomIn } from 'lucide-react';
+import { materialUrl as url, loadAttachment } from './libraryFiles.js';
 import { attachmentError } from './attachment-input.js';
 import { InboxModal } from './SalesPanel.jsx';
 import { formatArea } from './salesAssistant.js';
@@ -15,20 +16,13 @@ const materials=[
   ['planed-timber.png','Строганый пиломатериал'],
 ].map(([image,name])=>({id:image,image,name}));
 const tabs={projects:'Проекты',materials:'Стройматериалы',templates:'Ответы'};
-const url=file=>import.meta.env.BASE_URL+'eft-materials/'+file;
+
 const normalize=text=>text.toLowerCase().replaceAll('ё','е').replaceAll('.',',').replaceAll('²','2');
 const description=p=>[p.name+' · '+p.meta.join(' · '),p.desc,p.included && 'Комплектация по каталогу ЭФТ — '+p.included].filter(Boolean).join('\n');
 
-async function loadAttachment(name,signal) {
-  const response=await fetch(url(name),{signal});
-  if (!response.ok) throw new Error('Не удалось загрузить '+name+'. Попробуйте ещё раз.');
-  const blob=await response.blob();
-  if (!/^image\/(png|webp|jpeg)$/.test(blob.type)) throw new Error('Не удалось прочитать изображение '+name);
-  return new File([blob],name,{type:blob.type});
-}
-
 export default function EftLibrary({initial,context,templates,recipient,files,message,limit,close,insert}) {
   const [tab,setTab]=useState(initial);
+  const [topic,setTopic]=useState('');
   const [query,setQuery]=useState('');
   const [selected,setSelected]=useState([]);
   const [text,setText]=useState('');
@@ -38,7 +32,7 @@ export default function EftLibrary({initial,context,templates,recipient,files,me
   const controller=useRef();
   useEffect(()=>()=>controller.current?.abort(),[]);
   const items=tab==='projects'?context.ranked:tab==='materials'?materials:templates;
-  const list=items.filter(p=>normalize([p.name,p.title,p.tag,p.meta?.join(' '),p.text].filter(Boolean).join(' ')).includes(normalize(query.trim())));
+  const list=items.filter(p=>(!topic || (p.topic || 'Свои')===topic) && normalize([p.topic,p.name,p.title,p.tag,p.meta?.join(' '),p.text].filter(Boolean).join(' ')).includes(normalize(query.trim())));
   const combined=[message,text].filter(Boolean).join('\n\n');
   function toggle(name) {
     setError('');
@@ -75,7 +69,11 @@ export default function EftLibrary({initial,context,templates,recipient,files,me
     </header>
     <div className="eft-tools">
       <div>{Object.entries(tabs).map(([id,label])=><button type="button" key={id} aria-pressed={id===tab}
-        onClick={()=>{setTab(id);setQuery('');}}>{label}</button>)}</div>
+        onClick={()=>{setTab(id);setQuery('');setTopic('');}}>{label}</button>)}</div>
+      {tab==='templates' && <select aria-label="Категория ответов" value={topic} onChange={e=>setTopic(e.target.value)}>
+        <option value="">Все темы</option>
+        {[...new Set(items.map(t=>t.topic || 'Свои'))].map(name=><option key={name}>{name}</option>)}
+      </select>}
       <label><Search size={16}/><input value={query} onChange={e=>setQuery(e.target.value)} aria-label="Поиск в библиотеке" placeholder="Поиск в библиотеке"/></label>
     </div>
     <div key={tab} className={'eft-list '+tab} inert={busy || undefined}>
@@ -87,6 +85,7 @@ export default function EftLibrary({initial,context,templates,recipient,files,me
             <img src={url(p.image)} alt="" loading="lazy"/><ZoomIn size={19}/>
           </button>}
           <div className="eft-info">
+            {p.topic && <small>{p.topic}</small>}
             {match && <small>{context.area===p.area?'По площади заявки':'Близкий вариант · запрос '+formatArea(context.area)}</small>}
             <strong>{p.name || p.title}</strong>
             {p.meta && <span>{[...new Set([p.meta[0],p.tag])].join(' · ')}</span>}

@@ -30,7 +30,7 @@ export function InboxModal({className,title,close,children}) {
   </dialog>;
 }
 
-export function SalesPanel({context,site,lead,client,onLead,files,library,close,drawer,restore}) {
+export function SalesPanel({context,site,lead,client,onLead,files,library,assistant,close,drawer,restore}) {
   const {brief,area,bedrooms,step,suggestion,item}=context;
   const v=brief?.values || {}, saved=site?.buildingBrief || {};
   const floors=String(v.floors || saved.floors || '').replace(/^(\d+)$/,(_,n)=>n+(/^[1]$/.test(n)?' этаж':/^[234]$/.test(n)?' этажа':' этажей'));
@@ -69,7 +69,8 @@ export function SalesPanel({context,site,lead,client,onLead,files,library,close,
         </span>}
         {restore && <button type="button" onClick={restore}>Показать подсказку</button>}
       </div>}
-      <button type="button" className="sales-action green" onClick={()=>library('projects')}>Подобрать проект</button>
+      <button type="button" className="sales-action" onClick={assistant}><Sparkles size={15}/>Разобрать диалог</button>
+      <button type="button" className="sales-action green"  onClick={()=>library('projects')}>Подобрать проект</button>
       <button type="button" className="sales-action" onClick={()=>library('materials')}><FolderOpen size={16}/>Материалы ЭФТ</button>
       <a href={CALCULATOR_URL} className="sales-action" target="_blank" rel="noopener noreferrer">Открыть калькулятор<ArrowUpRight size={15}/></a>
     </section>

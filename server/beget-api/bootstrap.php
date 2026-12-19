@@ -170,6 +170,11 @@ function crm_capabilities(string $role): array {
     return $matrix[$role] ?? [];
 }
 
+// Keep the legacy short settings row as a fallback until the first successful save.
+function crm_communication_texts_table(): void {
+    crm_db()->exec("CREATE TABLE IF NOT EXISTS crm_communication_texts (id TINYINT UNSIGNED PRIMARY KEY, body MEDIUMTEXT NOT NULL, updated_by BIGINT UNSIGNED NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+}
+
 function crm_settings_ensure(): void {
     static $ready = false;
     if ($ready) return;
@@ -786,7 +791,7 @@ function crm_require_capability(string $capability): array {
 }
 
 function crm_store_private_integration(string $channel, array $settings): void {
-    if (!in_array($channel, ['mail', 'telegram', 'max', 'avito'], true)) throw new InvalidArgumentException('Unsupported integration');
+    if (!in_array($channel, ['mail', 'telegram', 'max', 'avito', 'assistant'], true)) throw new InvalidArgumentException('Unsupported integration');
     $path = __DIR__ . '/' . $channel . '.local.php';
     $temporary = tempnam(__DIR__, '.eft-' . $channel . '-');
     if ($temporary === false) throw new RuntimeException('Не удалось подготовить настройки подключения.');
@@ -798,7 +803,7 @@ function crm_store_private_integration(string $channel, array $settings): void {
 }
 
 function crm_integration_config(string $channel): array {
-    if (in_array($channel, ['mail', 'telegram', 'max', 'avito'], true)) {
+    if (in_array($channel, ['mail', 'telegram', 'max', 'avito', 'assistant'], true)) {
         $privateFile = __DIR__ . '/' . $channel . '.local.php';
         if (is_file($privateFile)) {
             $private = require $privateFile;

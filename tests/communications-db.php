@@ -7,6 +7,16 @@ file_put_contents($configPath,'<?php return '.var_export(['db_host'=>'127.0.0.1'
 try {
     require __DIR__.'/../server/beget-api/bootstrap.php';require __DIR__.'/../server/beget-api/avito.php';
     restore_exception_handler();crm_schema_ensure_v30();$db=crm_db();
+    require_once __DIR__.'/../server/beget-api/assistant.php';
+    crm_communication_texts_table();
+    $db->beginTransaction();
+    $insertText=$db->prepare('REPLACE INTO crm_communication_texts (id,body,updated_by) VALUES (?,?,1)');
+    $insertText->execute([1,str_repeat('Длинный ответ.',1000)]);
+    $insertText->execute([2,'Проверить комплектацию']);
+    if(eft_ai_notes()!=='Проверить комплектацию' || (int)$db->query('SELECT CHAR_LENGTH(body) FROM crm_communication_texts WHERE id=1')->fetchColumn()<10000) throw new RuntimeException('Assistant notes or templates failed');
+    $used=eft_ai_usage();
+    if(eft_ai_usage($used+1)!==$used+1) throw new RuntimeException('Assistant quota failed');
+    $db->rollBack();
     $users=[];$employees=[];
     foreach (['owner','manager','manager'] as $i=>$role) {
         $employee=crm_uuid();$employees[]=$employee;

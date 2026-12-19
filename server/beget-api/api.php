@@ -1483,10 +1483,17 @@ if ($action === 'communications.workflow' && $method === 'POST') {
     crm_json(['ok'=>true,'workspace'=>crm_workspace_for_user($user)]);
 }
 
+if (str_starts_with($action,'assistant.')) {
+    require_once __DIR__.'/assistant.php';
+    eft_ai_endpoint($action,$method);
+}
+
 if ($action === 'communications.templates' && $method === 'GET') {
     $user=crm_user(); if (!crm_can($user,'clients.manage')) crm_json(['ok'=>false,'code'=>'forbidden','message'=>'Недостаточно прав.'],403);
-    $statement=crm_db()->prepare('SELECT setting_value FROM crm_settings WHERE setting_key=?'); $statement->execute(['communication_templates']);
-    $raw=$statement->fetchColumn();
+
+    crm_communication_texts_table();
+    $stored=crm_db()->query('SELECT body FROM crm_communication_texts WHERE id=1')->fetchColumn();
+    $raw=$stored===false?crm_db()->query("SELECT setting_value FROM crm_settings WHERE setting_key='communication_templates'")->fetchColumn():$stored;
     $defaults=[['id'=>'default-1','title'=>'Получили','text'=>'Спасибо, получили информацию.'],['id'=>'default-2','title'=>'Расчёт','text'=>'Подготовим расчёт и вернёмся с ответом.'],['id'=>'default-3','title'=>'Звонок','text'=>'Уточните, пожалуйста, удобное время для звонка.']];
     $templates=$raw===false?$defaults:json_decode((string)$raw,true);
     crm_json(['ok'=>true,'templates'=>is_array($templates)?$templates:$defaults]);
@@ -1500,7 +1507,8 @@ if ($action === 'communications.templates' && $method === 'POST') {
         if (!is_array($row)) crm_json(['ok'=>false,'code'=>'validation_failed','message'=>'Проверьте шаблон.'],422);
         $templates[]=['id'=>crm_required_text($row['id']??'','идентификатор',36),'title'=>crm_required_text($row['title']??'','название',100),'text'=>crm_required_text($row['text']??'','текст',4000)];
     }
-    crm_db()->prepare("INSERT INTO crm_settings (setting_key,setting_value,updated_by) VALUES ('communication_templates',?,?) ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value),updated_by=VALUES(updated_by)")->execute([json_encode($templates,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES),(int)$user['id']]);
+    crm_communication_texts_table();
+    crm_db()->prepare("INSERT INTO crm_communication_texts (id,body,updated_by) VALUES (1,?,?) ON DUPLICATE KEY UPDATE body=VALUES(body),updated_by=VALUES(updated_by)")->execute([json_encode($templates,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES),(int)$user['id']]);
     crm_audit((int)$user['id'],'communication.templates.update','settings','communication_templates',['count'=>count($templates)]);
     crm_json(['ok'=>true,'templates'=>$templates]);
 }
