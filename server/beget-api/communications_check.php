@@ -3,7 +3,45 @@ declare(strict_types=1);
 // Deployment diagnostics only: never expose credentials or customer content over HTTP.
 if (PHP_SAPI!=='cli') { http_response_code(404);exit; }
 require __DIR__.'/bootstrap.php';require __DIR__.'/avito.php';
-restore_exception_handler();crm_schema_ensure_v30();
+restore_exception_handler();
+// Upload generated fixtures only. No customer data, chat lookups or message API.
+if ($argv===[$argv[0],'--test-upload']) {
+    ini_set('display_errors','0');
+    try {
+        $config=crm_integration_config('avito');
+        if (empty($config['enabled'])) throw new RuntimeException();
+        $token=crm_avito_token($config);
+        $account=(string)$config['account_id'];
+        $image=imagecreatetruecolor(640,480);
+        imagefill($image,0,0,0xf1f5f9);
+        imagefilledrectangle($image,140,190,500,370,0x3e718d);
+        imagefilledpolygon($image,[90,190,320,52,550,190],0x164666);
+        imagefilledrectangle($image,205,230,290,310,0xffffff);
+        imagefilledrectangle($image,355,230,435,370,0x172c42);
+    } catch (Throwable) {
+        fwrite(STDERR,"Cannot prepare Avito photo check. Verify integration and PHP GD.\n");
+        exit(1);
+    }
+    $failed=false;
+    foreach (['jpeg','png','webp'] as $format) {
+        $temp=tempnam(sys_get_temp_dir(),'eft-probe-');
+        try {
+            if (!$temp || !('image'.$format)($image,$temp)) throw new RuntimeException();
+            $file=['path'=>$temp,'name'=>'test.'.$format,'mime'=>'image/'.$format];
+            $imageId=crm_avito_upload_image($token,$account,$file);
+            printf("Avito %s: upload OK, ID format %s\n",$format,str_contains($imageId,'.')?'dotted':'plain');
+        } catch (Throwable $error) {
+            $failed=true;
+            $reason=preg_match('/код (\d{3})/u',$error->getMessage(),$match) ? 'HTTP '.$match[1] :
+                (str_contains($error->getMessage(),'не подтвердил') ? 'unexpected upload response' : 'image preparation or connection');
+            printf("Avito %s: failed (%s)\n",$format,$reason);
+        } finally {
+            if ($temp && is_file($temp)) unlink($temp);
+        }
+    }
+    exit($failed ? 1 : 0);
+}
+crm_schema_ensure_v30();
 $report=[];
 foreach (['mail','telegram','max','avito'] as $channel) {
     $config=crm_integration_config($channel);
@@ -25,16 +63,6 @@ foreach (['mail','telegram','max','avito'] as $channel) {
             $token=crm_avito_token($config);$account=(string)$config['account_id'];
             $info=crm_avito_request($token,'POST','/messenger/v1/subscriptions',[]);
             $report[$channel]=['configured'=>true,'connected'=>true,'webhookCount'=>count($info['subscriptions'] ?? [])];
-            // A routine deployment must not upload media to a live account.
-            if (in_array('--test-upload',$argv,true)) {
-                $temporary=tempnam(sys_get_temp_dir(),'eft-photo-probe-');
-                try {
-                    file_put_contents($temporary,base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII='));
-                    crm_avito_upload_image($token,$account,['path'=>$temporary,'mime'=>'image/png','name'=>'eft-upload-check.png']);
-                    $report[$channel]['imageUpload']=true;
-                } catch(Throwable $failure) { $report[$channel]['imageUpload']=false;$report[$channel]['uploadError']=$failure->getMessage(); }
-                finally { if(is_file($temporary))unlink($temporary); }
-            }
             $chats=crm_avito_request($token,'GET','/messenger/v2/accounts/'.$account.'/chats?limit=100&offset=0');$updated=0;
             foreach ($chats['chats'] ?? [] as $chat) {
                 $id=crm_avito_chat_id((string)($chat['id'] ?? ''));

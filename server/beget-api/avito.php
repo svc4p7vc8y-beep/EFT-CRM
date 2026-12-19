@@ -274,18 +274,93 @@ function crm_avito_send_parts(string $accountId,string $chatId,string $text,arra
     return ['id'=>$ids[0] ?? '', 'sentIds'=>$ids, 'error'=>$error];
 }
 
+// Avito returns a map keyed by an opaque image ID, often "number.token".
+// Keep the full ID for the JSON message. Never turn the returned URLs into links.
+function crm_avito_uploaded_image_id(int $status, string|false $raw): string {
+    if ($status < 200 || $status >= 300) {
+        throw new RuntimeException('Авито не принял фото (код '.($status ?: 'соединения').').');
+    }
+    $data=is_string($raw) ? json_decode($raw,true,16) : null;
+    if (is_array($data) && count($data)===1 && !array_is_list($data)) {
+        $id=(string)array_key_first($data);
+        $sizes=$data[$id];
+        if (preg_match('/^[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,254}$/D',$id) && is_array($sizes)) {
+            foreach ($sizes as $url) {
+                if (is_string($url) && str_starts_with($url,'https://')) return $id;
+            }
+        }
+    }
+    throw new RuntimeException('Авито не подтвердил загрузку изображения.');
+}
+
+// getimagesize() reads only the header. Check chunk lengths and CRCs without
+// decoding a potentially large bitmap or buffering its entire contents.
+function crm_avito_png_valid(string $path): bool {
+    $stream=fopen($path,'rb');
+    if (!$stream) return false;
+    try {
+        if (fread($stream,8)!=="\x89PNG\r\n\x1a\n") return false;
+        $hasData=false;
+        while (strlen($header=fread($stream,8))===8) {
+            $length=unpack('N',$header)[1];
+            $type=substr($header,4);
+            if ($length>24*1024*1024) return false;
+            $crc=hash_init('crc32b');
+            hash_update($crc,$type);
+            if ($length && hash_update_stream($crc,$stream,$length)!==$length) return false;
+            if (hash_final($crc,true)!==fread($stream,4)) return false;
+            if ($type==='IDAT' && $length) $hasData=true;
+            if ($type==='IEND') return $hasData && !$length;
+        }
+        return false;
+    } finally { fclose($stream); }
+}
+
+// Preserve the original CRM attachment. Convert only the transport copy of WebP.
+function crm_avito_with_photo(array $file, callable $upload): string {
+    $path=(string)($file['path'] ?? '');
+    $info=$path!=='' ? @getimagesize($path) : false;
+    if (!$info || $info['mime']!==($file['mime'] ?? '') || !$info[0] || !$info[1]) {
+        throw new RuntimeException('Не удалось прочитать фото. Выберите исправный JPEG, PNG или WebP.');
+    }
+    if ($info[0]*$info[1]>75000000) throw new RuntimeException('Уменьшите разрешение фото до 75 Мп.');
+    if ($info['mime']==='image/jpeg') return $upload($path,'image/jpeg','photo.jpg');
+    if ($info['mime']==='image/png') {
+        if (!crm_avito_png_valid($path)) throw new RuntimeException('PNG повреждён. Сохраните его заново или выберите другое фото.');
+        return $upload($path,'image/png','photo.png');
+    }
+    if ($info['mime']!=='image/webp' || !function_exists('imagecreatefromwebp') || !function_exists('imagepng') || $info[0]*$info[1]>16000000) {
+        throw new RuntimeException('Для этого изображения выберите JPEG или PNG.');
+    }
+    $image=@imagecreatefromwebp($path);
+    if (!$image) throw new RuntimeException('Не удалось прочитать WebP. Выберите JPEG или PNG.');
+    $tmp=tempnam(sys_get_temp_dir(),'eft-avito-');
+    if (!$tmp) throw new RuntimeException('Не удалось подготовить фото.');
+    try {
+        imagesavealpha($image,true);
+        if (!imagepng($image,$tmp) || !crm_avito_png_valid($tmp) || filesize($tmp)>24*1024*1024) {
+            throw new RuntimeException('Не удалось преобразовать WebP. Выберите JPEG или PNG.');
+        }
+        unset($image);
+        return $upload($tmp,'image/png','photo.png');
+    } finally {
+        if (is_file($tmp)) unlink($tmp);
+    }
+}
+
 function crm_avito_upload_image(string $token,string $accountId,array $file): string {
-    $curl=curl_init('https://api.avito.ru/messenger/v1/accounts/'.$accountId.'/uploadImages');
-    if ($curl===false) throw new RuntimeException('Не удалось подготовить загрузку фото в Авито.');
-    curl_setopt_array($curl,[CURLOPT_POST=>true,CURLOPT_RETURNTRANSFER=>true,CURLOPT_CONNECTTIMEOUT=>5,CURLOPT_TIMEOUT=>60,
-        CURLOPT_HTTPHEADER=>['Authorization: Bearer '.$token,'Accept: application/json'],
-        CURLOPT_POSTFIELDS=>['uploadfile[]'=>new CURLFile($file['path'],$file['mime'],$file['name'])]]);
-    $raw=curl_exec($curl);$status=(int)curl_getinfo($curl,CURLINFO_RESPONSE_CODE);curl_close($curl);
-    $data=is_string($raw)?json_decode($raw,true):null;
-    if ($status<200 || $status>=300 || !is_array($data) || !$data) throw new RuntimeException('Авито не принял фото (код '.($status ?: 'соединения').').');
-    $id=(string)array_key_first($data);
-    if (!preg_match('/^[A-Za-z0-9_-]{1,200}$/',$id) || !is_array($data[$id])) throw new RuntimeException('Авито вернул неизвестный формат загруженного фото.');
-    return $id;
+    if (!preg_match('/^\d{1,20}$/D',$accountId)) throw new RuntimeException('Не указан профиль Авито.');
+    return crm_avito_with_photo($file,static function(string $path,string $mime,string $name) use ($token,$accountId): string {
+        $curl=curl_init(crm_avito_messenger_url('/messenger/v1/accounts/'.$accountId.'/uploadImages'));
+        if ($curl===false) throw new RuntimeException('Не удалось подготовить загрузку фото в Авито.');
+        curl_setopt_array($curl,[CURLOPT_POST=>true,CURLOPT_RETURNTRANSFER=>true,CURLOPT_CONNECTTIMEOUT=>5,CURLOPT_TIMEOUT=>60,
+            CURLOPT_HTTPHEADER=>['Authorization: Bearer '.$token,'Accept: application/json'],
+            CURLOPT_POSTFIELDS=>['uploadfile[]'=>new CURLFile($path,$mime,$name)]]);
+        $raw=curl_exec($curl);
+        $status=(int)curl_getinfo($curl,CURLINFO_RESPONSE_CODE);
+        curl_close($curl);
+        return crm_avito_uploaded_image_id($status,$raw);
+    });
 }
 
 function crm_avito_share_file(array $file): string {

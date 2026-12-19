@@ -1,0 +1,33 @@
+name: Check Avito image uploads without sending messages
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: eft-crm-beget-production
+  cancel-in-progress: false
+
+jobs:
+  upload-only:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Upload synthetic images through the installed CRM
+        env:
+          BEGET_SSH_KNOWN_HOSTS: ${{ secrets.CRM_BEGET_SSH_KNOWN_HOSTS }}
+          BEGET_SSH_PRIVATE_KEY: ${{ secrets.CRM_BEGET_SSH_PRIVATE_KEY }}
+          BEGET_SSH_HOST: ${{ secrets.CRM_BEGET_SSH_HOST }}
+          BEGET_SSH_USER: ${{ secrets.CRM_BEGET_SSH_USER }}
+          BEGET_DEPLOY_PATH: ${{ secrets.CRM_BEGET_DEPLOY_PATH }}
+        run: |
+          set -euo pipefail
+          [[ "$BEGET_DEPLOY_PATH" = "." || "$BEGET_DEPLOY_PATH" =~ ^/[A-Za-z0-9._/-]+$ ]]
+          umask 077
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$BEGET_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf '%s\n' "$BEGET_SSH_PRIVATE_KEY" > ~/.ssh/beget_deploy
+          ssh -i ~/.ssh/beget_deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            "${BEGET_SSH_USER}@${BEGET_SSH_HOST}" \
+            "php8.2 '${BEGET_DEPLOY_PATH%/}/api/communications_check.php' --test-upload"
