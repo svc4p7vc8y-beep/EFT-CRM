@@ -66,7 +66,7 @@ test('Фото Авито видны в обе стороны, документ�
     const { Communications } = await vite.ssrLoadModule('/src/features/Communications.jsx');
     const { ClientWorkspace } = await vite.ssrLoadModule('/src/features/ClientWorkspace.jsx');
     const { createDemoState } = await vite.ssrLoadModule('/src/app/model.js');
-    const { DraftAttachments,appendAttachments } = await vite.ssrLoadModule('/src/features/MessagePhotos.jsx');
+    const { DraftAttachments } = await vite.ssrLoadModule('/src/features/MessagePhotos.jsx');
     const state=createDemoState();
     const lead=state.leads[0];
     const attachment=(name,mime)=>({key:name,name,mime,url:'/api/api.php?action=communications.file&key='+name});
@@ -94,11 +94,6 @@ test('Фото Авито видны в обе стороны, документ�
     const draft=renderToStaticMarkup(React.createElement(DraftAttachments,{files,setFiles:assert.fail}));
     assert.match(draft,/type="button" aria-label="Посмотреть Фасад.JPG"/);
     assert.match(draft,/Убрать Смета.pdf/);
-    const input={files:[{size:11*1024*1024}],value:'photo.jpg'};
-    let warning=false;
-    appendAttachments([],input,assert.fail,()=>{warning=true;});
-    assert.ok(warning);
-    assert.equal(input.value,'');
   } finally {
     await vite.close();
     delete globalThis.localStorage;

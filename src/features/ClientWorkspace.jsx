@@ -1,4 +1,6 @@
-import { AvitoPhotos, DraftAttachments, appendAttachments, avitoPhotos, isPhoto, messageCaption } from './MessagePhotos.jsx';
+import { useMessageAttachments, AttachmentDropHint } from './MessageAttachmentInput.jsx';
+import { attachmentAccept, attachmentTip } from './attachment-input.js';
+import { AvitoPhotos, DraftAttachments, avitoPhotos, isPhoto, messageCaption } from './MessagePhotos.jsx';
 import { ClientInfoBar } from '../components/ClientInfoBar.jsx';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, CalendarDays, CheckCircle2, Download, ExternalLink, FileText, Image, Mail, MapPin, MessageSquare, Paperclip, Phone, Plus, Upload, UserRound, X } from 'lucide-react';
@@ -25,9 +27,9 @@ export function ClientWorkspace({ state, lead, liveSession = false, currentEmplo
   const [uploading, setUploading] = useState(false);
   const [serverAttachments, setServerAttachments] = useState([]);
   const fileRef = useRef(null);
-  const photoInput = useRef(null);
-  const [pendingPhotos,setPendingPhotos] = useState([]);
-  useLayoutEffect(()=>{ setPendingPhotos([]); },[site.id]);
+  const attachmentPicker = useRef(null);
+  const [pendingFiles,setPendingFiles] = useState([]);
+  useLayoutEffect(()=>{ setPendingFiles([]); },[site.id]);
   const chatListRef = useRef(null);
   const chatNearBottom = useRef(true);
   const focusedEvent=useRef('');
@@ -35,6 +37,10 @@ export function ClientWorkspace({ state, lead, liveSession = false, currentEmplo
   const orderIds = useMemo(() => new Set(orders.map((order) => order.id)), [orders]);
   const tasks = useMemo(() => state.tasks.filter((task) => orderIds.has(task.orderId)), [state.tasks, orderIds]);
   const events = useMemo(() => state.activities.filter((event) => event.siteId === site.id && !event.taskId).toSorted((a, b) => new Date(a.createdAt) - new Date(b.createdAt)), [state.activities, site.id]);
+  const attachmentInput=useMessageAttachments({
+    files:pendingFiles, setFiles:setPendingFiles, notify, context:site.id+'|'+activityType,
+    enabled:activityType==='avito' && !sendingActivity && Boolean(liveSession && sendCommunication),
+  });
   const gallery = useMemo(()=>events.flatMap(avitoPhotos),[events]);
   const attachments = useMemo(() => state.attachments.filter((item) => item.siteId === site.id), [state.attachments, site.id]);
   const files = useMemo(() => liveSession ? serverAttachments.map((item) => ({ id: item.id, name: item.name, size: item.size, createdAt: item.createdAt, type: item.mime, url: crmApi.filesPreviewUrl(item.id), downloadUrl: crmApi.filesDownloadUrl(item.id) })) : attachments.map((item) => ({ id: item.id, name: item.name, size: item.size, createdAt: item.createdAt, type: item.type, url: item.dataUrl, downloadUrl: item.dataUrl })), [liveSession, serverAttachments, attachments]);
@@ -68,10 +74,10 @@ export function ClientWorkspace({ state, lead, liveSession = false, currentEmplo
       try {
         const result = await sendCommunication({
           siteId:site.id,channel:activityType,text:activityText,subject:'',
-          files:activityType==='avito' ? pendingPhotos : [],
+          files:activityType==='avito' ? pendingFiles : [],
         });
         if (result.deliveryStatus!=='sent') throw new Error(result.deliveryError || 'Канал не подтвердил отправку сообщения.');
-        setPendingPhotos([]);
+        setPendingFiles([]);
         setActivityText('');
         notify('Сообщение отправлено клиенту');
       }
@@ -147,23 +153,23 @@ export function ClientWorkspace({ state, lead, liveSession = false, currentEmplo
         <section className="client-panel lead-discussion"><div className="client-section-title"><div><MessageSquare size={19} /><h2>Заметки и история общения</h2></div><span>{events.length} записей · {files.length} файлов</span></div>
           {lead.notes ? <p className="lead-initial-note"><strong>Описание заявки</strong>{lead.notes}</p> : null}
           <div className="lead-checklist"><div className="client-section-title"><div><CheckCircle2 size={18} /><h3>Чек-лист</h3></div><span>{lead.checklist?.filter((item) => item.done).length || 0} / {lead.checklist?.length || 0}</span></div>{lead.checklist?.map((item) => <label key={item.id} className="check-row"><input type="checkbox" checked={item.done} onChange={() => toggleCheck(item.id)} /><span>{item.title}</span></label>)}<form onSubmit={updateCheck} className="inline-form"><VoiceInput><input aria-label="Новый пункт чек-листа заявки" value={checkText} onChange={(event) => setCheckText(event.target.value)} required maxLength={500} placeholder="Добавить пункт выполнения…" /></VoiceInput><button className="button"><Plus size={15} />Добавить</button></form></div>
+          <div className="lead-message-zone" {...attachmentInput.zoneProps}>
+          {attachmentInput.dragging && <AttachmentDropHint recipient={client.name} target="Авито"/>}
           <ol ref={chatListRef} className="lead-chat-list" onLoadCapture={()=>{const el=chatListRef.current;if(el && chatNearBottom.current) el.scrollTop=el.scrollHeight;}} onScroll={(event) => { const element = event.currentTarget; chatNearBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 90; }}>{timeline.length ? timeline.map(({ kind, item }) => kind === 'file' ? <li key={`file-${item.id}`} data-notification-event={item.id} className={`lead-file-entry ${focusEventId === item.id ? "notification-focus" : ""}`}><div className="lead-chat-bubble"><header><strong>Вложение к заявке</strong><span>Файл</span></header>{item.type?.startsWith('image/') ? <button type="button" className="lead-chat-image" aria-label={`Открыть фотографию ${item.name}`} onClick={() => openDocument({ ...item, mime: item.type, siteId: site.id, sharedFileId: liveSession ? item.id : '' })}><img src={item.url} alt={item.name} loading="lazy" /></button> : null}<a className="lead-chat-file-link" href={item.downloadUrl} onClick={(event) => { event.preventDefault(); openDocument({ ...item, mime: item.type, siteId: site.id, sharedFileId: liveSession ? item.id : '' }); }}><Paperclip size={16}/><span>{item.name}</span><small>{formatBytes(item.size)}</small></a><time>{dateLabel(item.createdAt)}</time></div></li> : <li key={item.id} data-notification-event={item.id} className={`${item.type === 'system' ? 'system' : item.authorId === currentEmployeeId ? 'own' : ''} ${focusEventId === item.id ? 'notification-focus' : ''}`}><div className="lead-chat-bubble"><header><strong>{item.authorName || employee(item.authorId, state)?.name || (item.direction === 'incoming' ? 'Клиент' : 'Система')}</strong><span>{item.subject === 'checklist.done' ? '✓ Выполнен пункт' : item.type === 'note' ? 'Комментарий' : item.type === 'call' ? 'Звонок' : item.type === 'meeting' ? 'Встреча' : item.type === 'email' ? 'Письмо' : item.type === 'system' ? 'Событие' : 'Сообщение'}</span></header>{messageCaption(item) && <p>{messageCaption(item)}</p>}<AvitoPhotos item={item} gallery={gallery}/>{item.attachments?.filter((file) => file?.url && file?.name && !(item.channel==='avito' && file.key && isPhoto(file))).length ? <div className="lead-message-files">{item.attachments.filter((file) => file?.url && file?.name && !(item.channel==='avito' && file.key && isPhoto(file))).map((file, index) => <button type="button" key={file.key || `${item.id}-${index}`} onClick={() => openDocument({ ...file, mime: file.mime || file.type, siteId: site.id })}>{(file.mime || file.type)?.startsWith("image/") ? <img src={file.url} alt={file.name} loading="lazy" /> : <Paperclip size={15} />}<span>{file.name}</span></button>)}</div> : null}<time>{dateLabel(item.createdAt)}</time></div></li>) : <li className="lead-chat-empty">Обсуждение заявки пока пустое.</li>}</ol>
-          <form className={`quick-communication lead-chat-compose ${['avito','max'].includes(activityType) ? 'external-compose' : 'internal-compose'}`} onSubmit={addActivity}><div className="compose-destination" role="status">{['avito','max'].includes(activityType) ? `Сообщение клиенту · ${client.name} · ${activityType === 'avito' ? 'Авито' : 'MAX'}` : 'Внутренняя запись · видят сотрудники CRM'}</div><select disabled={sendingActivity} aria-label="Тип записи" value={activityType} onChange={(event) => {const next=event.target.value;if(activityText.trim()&&!['avito','max'].includes(activityType)&&['avito','max'].includes(next)&&!window.confirm('В поле уже есть текст внутренней записи. Перенести его в сообщение клиенту?'))return;setPendingPhotos([]);setActivityType(next);}}><option value="note">Комментарий сотрудникам</option>{liveSession && sendCommunication && events.some((item)=>item.channel==='avito') ? <option value="avito">Отправить клиенту в Авито</option> : null}{liveSession && sendCommunication && events.some((item)=>item.channel==='max') ? <option value="max">Отправить клиенту в MAX</option> : null}<option value="call">Звонок</option><option value="message">Записать итог переписки</option><option value="email">Записать итог письма</option><option value="meeting">Встреча</option></select><details className="lead-recipients"><summary>Уведомить дополнительно: {recipientIds.length || 'никого'}</summary><div>{state.employees.filter((person) => person.active && person.id !== currentEmployeeId).map((person) => <label key={person.id}><input type="checkbox" checked={recipientIds.includes(person.id)} onChange={(event) => setRecipientIds((ids) => event.target.checked ? [...ids, person.id] : ids.filter((id) => id !== person.id))} />{person.name}</label>)}</div></details>
-            {activityType==='avito' && <DraftAttachments key={site.id} files={pendingPhotos} setFiles={setPendingPhotos} busy={sendingActivity}/>}
-            <VoiceInput><textarea aria-label="Сообщение по заявке" value={activityText} onChange={(event) => setActivityText(event.target.value)} required={!pendingPhotos.length} rows={3} maxLength={activityType==='avito'?1000:5000} placeholder={activityType==='avito'?'Ответить в Авито…':'Напишите комментарий или итог общения…'}/></VoiceInput>
+          <form className={`quick-communication lead-chat-compose ${['avito','max'].includes(activityType) ? 'external-compose' : 'internal-compose'}`} onSubmit={addActivity}><div className="compose-destination" role="status">{['avito','max'].includes(activityType) ? `Сообщение клиенту · ${client.name} · ${activityType === 'avito' ? 'Авито' : 'MAX'}` : 'Внутренняя запись · видят сотрудники CRM'}</div><select disabled={sendingActivity} aria-label="Тип записи" value={activityType} onChange={(event) => {const next=event.target.value;if(activityText.trim()&&!['avito','max'].includes(activityType)&&['avito','max'].includes(next)&&!window.confirm('В поле уже есть текст внутренней записи. Перенести его в сообщение клиенту?'))return;setPendingFiles([]);setActivityType(next);}}><option value="note">Комментарий сотрудникам</option>{liveSession && sendCommunication && events.some((item)=>item.channel==='avito') ? <option value="avito">Отправить клиенту в Авито</option> : null}{liveSession && sendCommunication && events.some((item)=>item.channel==='max') ? <option value="max">Отправить клиенту в MAX</option> : null}<option value="call">Звонок</option><option value="message">Записать итог переписки</option><option value="email">Записать итог письма</option><option value="meeting">Встреча</option></select><details className="lead-recipients"><summary>Уведомить дополнительно: {recipientIds.length || 'никого'}</summary><div>{state.employees.filter((person) => person.active && person.id !== currentEmployeeId).map((person) => <label key={person.id}><input type="checkbox" checked={recipientIds.includes(person.id)} onChange={(event) => setRecipientIds((ids) => event.target.checked ? [...ids, person.id] : ids.filter((id) => id !== person.id))} />{person.name}</label>)}</div></details>
+            {activityType==='avito' && <DraftAttachments key={site.id} files={pendingFiles} setFiles={setPendingFiles} busy={sendingActivity}/>}
+            <VoiceInput><textarea aria-label="Сообщение по заявке" value={activityText} onChange={(event) => setActivityText(event.target.value)} required={!pendingFiles.length} rows={3} maxLength={activityType==='avito'?1000:5000} placeholder={activityType==='avito'?'Ответить в Авито…':'Напишите комментарий или итог общения…'}/></VoiceInput>
             {activityType==='avito' ? <>
-              <input ref={photoInput} hidden type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={sendingActivity}
-                onChange={event=>{
-                  if ([...event.target.files].some(file=>!isPhoto(file))) {
-                    event.target.value=''; notify('Выберите фото JPEG, PNG или WebP.',true); return;
-                  }
-                  appendAttachments(pendingPhotos,event.target,setPendingPhotos,notify);
-                }}/>
-              <button type="button" className="button lead-chat-attach" disabled={sendingActivity} onClick={()=>photoInput.current?.click()}>
-                <Image size={17}/>Фото
+              <input ref={attachmentPicker} hidden type="file" accept={attachmentAccept} multiple disabled={sendingActivity}
+                onChange={attachmentInput.pick}/>
+              <button type="button" className="button lead-chat-attach" title={attachmentTip} disabled={sendingActivity} onClick={()=>attachmentPicker.current?.click()}>
+                <Paperclip size={17}/>Вложить
               </button>
             </> : <button type="button" className="button lead-chat-attach" disabled={uploading} onClick={() => fileRef.current?.click()}><Paperclip size={17}/>{uploading ? 'Загрузка…' : 'Файл'}</button>}
-            <button className="button primary" disabled={sendingActivity || (activityType==='avito' && !activityText.trim() && !pendingPhotos.length)}>{sendingActivity ? "Отправляем…" : ['avito','max'].includes(activityType) ? "Отправить клиенту" : "Сохранить запись"}</button></form>
+            <button className="button primary" disabled={sendingActivity || (activityType==='avito' && !activityText.trim() && !pendingFiles.length)}>{sendingActivity ? "Отправляем…" : ['avito','max'].includes(activityType) ? "Отправить клиенту" : "Сохранить запись"}</button>
+            {activityType==='avito' && pendingFiles.some(file=>!isPhoto(file)) && <small className="document-link-hint">Документы будут отправлены ссылкой на 30 дней.</small>}
+          </form>
+          </div>
         </section>
 
         <section className="client-panel"><div className="client-section-title"><div><Paperclip size={19} /><h2>Файлы, фотографии и переписки</h2></div><button className="button" disabled={uploading} onClick={() => fileRef.current?.click()}><Upload size={15}/>{uploading ? 'Загрузка…' : 'Прикрепить'}</button></div>

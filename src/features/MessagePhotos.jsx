@@ -17,17 +17,6 @@ export function messageCaption(item) {
   return item.text;
 }
 
-export function appendAttachments(files, input, setFiles, notify) {
-  const next = [...files, ...input.files];
-  input.value = '';
-  if (next.length > 8 || next.some(file => file.size > 10*1024*1024) ||
-      next.reduce((total,file) => total + file.size,0) > 25*1024*1024) {
-    notify('До 8 файлов. Каждый до 10 МБ, всего до 25 МБ.',true);
-    return;
-  }
-  setFiles(next);
-}
-
 // Blob URLs are local to this component. Pending files never enter the CRM viewer.
 function Picture({file, local, full = false}) {
   const ref = useRef(null);
