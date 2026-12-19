@@ -136,3 +136,9 @@
   .inbox-page .communication-more>div button {white-space:normal}
   .inbox-page .message-composer .composer-row textarea {font-size:16px}
 }
+
+/* Keep the attachment button inside its own column, including on touch screens. */
+.inbox-page .unassigned-composer-row .attach-button {min-width:42px;width:42px;padding:0;justify-content:center}
+@media(max-width:760px) {
+  body:has(.inbox-page .mobile-thread-open) .toast {bottom:auto;top:calc(126px + env(safe-area-inset-top))}
+}
