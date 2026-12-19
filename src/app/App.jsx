@@ -41,6 +41,7 @@ import './mobile.css';
 import '../features/communications-dialogs.css';
 import './mobile-brand.css';
 import '../features/inbox.css';
+import '../features/sales.css';
 
 const navigation = [
   { id: 'overview', label: 'Обзор', icon: Home }, { id: 'leads', label: 'Заявки', icon: ClipboardList }, { id: 'clients', label: 'Клиенты и объекты', icon: Users }, { id: 'construction', label: 'Строительство', icon: House }, { id: 'communications', label: 'Общение', icon: MessageSquare }, { id: 'chat', label: 'Внутренний чат', icon: MessageCircle },

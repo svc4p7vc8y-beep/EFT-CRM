@@ -1,7 +1,11 @@
 import { useMessageAttachments, AttachmentDropHint } from './MessageAttachmentInput.jsx';
 import { attachmentAccept, attachmentTip } from './attachment-input.js';
 import { AvitoPhotos, DraftAttachments, avitoPhotos, isPhoto, messageCaption } from './MessagePhotos.jsx';
-import { parseBrief, draftForThread } from './avitoBrief.js';
+import { lazy, Suspense } from 'react';
+import { FolderOpen, PanelRight } from 'lucide-react';
+import { SalesPanel, useWideInbox } from './SalesPanel.jsx';
+import { salesContext } from './salesAssistant.js';
+import { parseBrief } from './avitoBrief.js';
 import { BriefCard, DraftPreview, DialogList } from './InboxParts.jsx';
 import { ClientAvatar } from '../components/ClientAvatar.jsx';
 import { ClientInfoBar } from '../components/ClientInfoBar.jsx';
@@ -11,6 +15,7 @@ import { Empty, PageHeading, VoiceInput } from '../components/UI.jsx';
 import { openDocument } from '../components/DocumentViewer.jsx';
 import { dateLabel, employee } from '../app/model.js';
 
+const EftLibrary = lazy(()=>import('./EftLibrary.jsx'));
 const MY_MAX_URL = 'https://web.max.ru/';
 
 function openMyMax(event) {
@@ -56,7 +61,7 @@ function AssignmentTargetSelect({ state, value, onChange, label = 'Связат�
 export function Communications({ state, search, command, runtime = { mode: 'demo' }, notify, onCreate, onCreateLead, onTask, onLead, onNotifications, focusMessageId = '' }) {
   const [greeting,setGreeting]=useState({enabled:false,text:''});const [greetingBusy,setGreetingBusy]=useState(false);
   useEffect(()=>{if(runtime.loadAvitoGreeting)runtime.loadAvitoGreeting().then(result=>setGreeting(result.settings)).catch(()=>{});},[runtime.loadAvitoGreeting]);
-  const [channel, setChannel] = useState(''); const [mailFolder, setMailFolder] = useState('all');  const [sendChannel, setSendChannel] = useState('email'); const [selectedSite, setSelectedSite] = useState(''); const [mobileThreadOpen, setMobileThreadOpen] = useState(false);
+  const [channel, setChannel] = useState(''); const [mailFolder, setMailFolder] = useState('all');  const [chosenChannel, setSendChannel] = useState(''); const [selectedSite, setSelectedSite] = useState(''); const [mobileThreadOpen, setMobileThreadOpen] = useState(false);
   const [recoveringImage, setRecoveringImage] = useState('');
   const [brokenImages, setBrokenImages] = useState([]);
   const [query, setQuery] = useState(''); const [selectedMessages, setSelectedMessages] = useState([]); const [batchSite, setBatchSite] = useState(''); const [batchBusy, setBatchBusy] = useState(false);
@@ -163,21 +168,51 @@ export function Communications({ state, search, command, runtime = { mode: 'demo
   const linkMessageId = activeGroup?.messages.find((item) => item.direction === 'incoming')?.id || '';
   const thread = useMemo(()=>[...(current?.messages||[])].reverse(),[current]);
   const gallery = useMemo(()=>thread.flatMap(avitoPhotos),[thread]);
-  const draft = useMemo(()=>mailFolder==='all' ? draftForThread(thread,briefs) : null,[thread,briefs,mailFolder]);
+  const sendChannel=chosenChannel || thread.findLast(m=>['email','avito','telegram','whatsapp','max'].includes(m.channel))?.channel || 'email';
+  const context=useMemo(()=>salesContext(thread,briefs,active),[thread,briefs,active]);
+  const draft=mailFolder==='all' ? context.draft : null;
+  const wide=useWideInbox();
+  const [collapsed,setCollapsed]=useState(false);
+  const [drawer,setDrawer]=useState(false);
+  const [library,setLibrary]=useState('');
+  const cardOpen=Boolean(current && (wide ? !collapsed : drawer));
+  const destination=activeGroup?.channel || sendChannel;
+  const conversationFiles=useMemo(()=>thread.flatMap(item=>filesOf(item).map(file=>({...file,siteId:item.siteId}))).reverse(),[thread]);
+  function closePanel() { if(wide) setCollapsed(true); else setDrawer(false); }
+  function openLibrary(tab) {
+    setDrawer(false);
+    setSelectedSite(activeId);
+    setLibrary(tab);
+  }
+  function focusComposer(edit=false) {
+    requestAnimationFrame(()=>{
+      const input=pageRef.current?.querySelector('.message-composer textarea');
+      input?.focus();
+      if(edit) input?.select();
+    });
+  }
+  function insertMaterials(text,additions) {
+    setSelectedSite(activeId);
+    setMessage(text);
+    setFiles(prev=>[...prev,...additions]);
+    setLibrary('');
+    focusComposer();
+  }
+  useEffect(()=>{ setLibrary('');setDrawer(false); },[activeId,channel,mailFolder,wide,mobileThreadOpen,fileView]);
   useEffect(()=>{
     setMessage(''); setFiles([]); setReplyTo(null); setSubject(''); setSelectedMessages([]);
     setInfoOpen(false); setAssistantOpen(false); setHiddenDraft('');
     setTelegramLink(''); setMaxLink('');
-    const last = thread.findLast(m=>['email','avito','telegram','whatsapp','max'].includes(m.channel));
-    setSendChannel(last?.channel || 'email');
+    setSendChannel('');
   },[activeId,channel]);
-  function insertDraft() {
-    if (!draft || message || files.length || busy) return;
+  function insertDraft(edit=false) {
+    if (!draft || message || busy) return;
     setSelectedSite(activeId);
     setReplyTo(draft.item);
-    setSendChannel('avito');
-    setSubject('');
+    setSendChannel(draft.item.channel);
+    if (draft.item.channel==='email' && draft.item.subject && !subject) setSubject('Re: '+draft.item.subject.replace(/^Re:\s*/i,''));
     setMessage(draft.text);
+    focusComposer(edit);
   }
   useEffect(() => {
     if (!focusMessageId || focusedMessage.current===focusMessageId) return;
@@ -271,7 +306,7 @@ export function Communications({ state, search, command, runtime = { mode: 'demo
     {(infoOpen||maxLink) && active && !inboxSelected && runtime.createMaxLink && connectors.some((item) => item.id === 'max' && item.status === 'active') ? <div className="telegram-link"><button className="text-link" onClick={makeMaxLink}>Привязать MAX к {active.name}</button>{maxLink ? <><span>Ссылка клиенту: <a href={maxLink} target="_blank" rel="noopener noreferrer">{maxLink}</a></span><button onClick={() => navigator.clipboard.writeText(maxLink).then(() => notify('Ссылка скопирована')).catch(() => notify('Не удалось скопировать ссылку', true))}>Скопировать</button><button aria-label="Скрыть ссылку" onClick={() => setMaxLink('')}><X size={14}/></button></> : null}</div> : null}
     {templateOpen?<section className="communication-templates"><strong>Быстрые ответы</strong><div>{templates.map((item)=><span key={item.id}>{item.title}{(runtime.mode!=='server'||runtime.saveCommunicationTemplates)?<button title={`Удалить ${item.title}`} onClick={()=>removeTemplate(item.id)}><X size={13}/></button>:null}</span>)}</div>{(runtime.mode!=='server'||runtime.saveCommunicationTemplates)?<form onSubmit={addTemplate}><input placeholder="Название" value={templateTitle} onChange={(event)=>setTemplateTitle(event.target.value)} maxLength={100} required/><input placeholder="Текст ответа" value={templateText} onChange={(event)=>setTemplateText(event.target.value)} maxLength={4000} required/><button className="button primary">Добавить</button></form>:null}</section>:null}
     {settingsOpen && duplicates.length?<details className="communication-duplicates"><summary><AlertCircle size={15}/>Возможные дубли клиентов · {duplicates.length}</summary><div>{duplicates.map(([first,second])=><span key={second.id}>{first.name} / {second.name}{runtime.mergeClients?<button onClick={()=>mergeDuplicate(first,second)}>Объединить</button>:null}</span>)}</div></details>:null}
-    {fileView?<section className="communication-file-library"><header><strong>Файлы переписки</strong><span>{allFiles.length} файлов на сервере CRM</span></header>{allFiles.length?<div>{allFiles.map((file)=><a key={`${file.activityId}-${file.key}`} href={file.url} onClick={(event) => { event.preventDefault(); openDocument(file); }}><FileText size={18}/><span>{file.name}<small>{state.sites.find((site)=>site.id===file.siteId)?.name||'Объект'}</small></span><Download size={16}/></a>)}</div>:<Empty title="Файлов пока нет">Прикрепите файл к сообщению клиента.</Empty>}</section>:<div className={`communication-workspace ${mobileThreadOpen ? 'mobile-thread-open' : ''}`}>
+    {fileView?<section className="communication-file-library"><header><strong>Файлы переписки</strong><span>{allFiles.length} файлов на сервере CRM</span></header>{allFiles.length?<div>{allFiles.map((file)=><a key={`${file.activityId}-${file.key}`} href={file.url} onClick={(event) => { event.preventDefault(); openDocument(file); }}><FileText size={18}/><span>{file.name}<small>{state.sites.find((site)=>site.id===file.siteId)?.name||'Объект'}</small></span><Download size={16}/></a>)}</div>:<Empty title="Файлов пока нет">Прикрепите файл к сообщению клиента.</Empty>}</section>:<div className={`communication-workspace ${cardOpen && wide ? 'with-sales-panel' : ''} ${mobileThreadOpen ? 'mobile-thread-open' : ''}`}>
 
       <DialogList rows={rows} activeId={activeId} channels={CHANNELS} channel={channel} folder={mailFolder}
         query={query} setQuery={setQuery} chooseChannel={value=>{setChannel(value);if(attentionFilter==='brief')setAttentionFilter('all');setMailFolder('all');setSelectedSite('');setMobileThreadOpen(false);}}
@@ -289,12 +324,15 @@ export function Communications({ state, search, command, runtime = { mode: 'demo
         <button type="button" className="dialog-thread-identity" aria-expanded={infoOpen} onClick={()=>setInfoOpen(!infoOpen)}>
           <strong>{client?.name} <ChevronDown size={14}/></strong>
           <span>{[current.channelLabel,inboxSelected?'Без клиента':active?.name].filter(Boolean).join(' · ')}</span>
-        </button><div className="dialog-thread-header-actions">{lead?<button className="button dialog-client-link" onClick={()=>onLead(lead.id)}>Карточка клиента<ArrowUpRight size={15}/></button>:null}<details className="dialog-thread-menu"><summary aria-label="Действия с диалогом"><MoreHorizontal size={20}/></summary><div onClick={e=>{if(e.target.closest("button")) e.currentTarget.parentElement.open=false;}}><button type="button" onClick={()=>setInfoOpen(!infoOpen)}>Сведения и действия</button>{inboxSelected && onCreateLead ? <button type="button" onClick={()=>onCreateLead(activeGroup, linkMessageId)}>Создать заявку</button> : null}{inboxSelected && activeGroup?.channel === "max" && runtime.recoverMaxImages ? <button type="button" disabled={!!recoveringImage} onClick={recoverChatImages}>Восстановить фото MAX</button> : null}{inboxSelected ? <button type="button" onClick={()=>{setMailFolder(mailFolder === "ignored" ? "all" : "ignored");setChannel("");setSelectedSite("");setQuery("");}}>{mailFolder === "ignored" ? "Все диалоги" : "Не учитывать: посмотреть"}</button> : null}{lead?<button type="button" onClick={()=>onLead(lead.id)}>Открыть карточку клиента</button>:null}{active&&runtime.createTelegramLink?<button type="button" onClick={makeTelegramLink}>Привязать Telegram</button>:null}{active&&runtime.createMaxLink?<button type="button" onClick={makeMaxLink}>Привязать MAX</button>:null}{active&&!inboxSelected?<button type="button" onClick={()=>onCreate(activeId)}>Записать звонок</button>:null}</div></details></div></header>
+        </button><div className="dialog-thread-header-actions">
+          <button type="button" title="Библиотека ЭФТ" aria-label="Библиотека ЭФТ" className="sales-icon" onClick={()=>openLibrary('projects')}><FolderOpen size={18}/></button>
+          <button type="button" title="Карточка клиента" aria-label="Карточка клиента" aria-expanded={cardOpen} className="sales-icon" onClick={()=>wide?setCollapsed(!collapsed):setDrawer(!drawer)}><PanelRight size={18}/></button>
+          <details className="dialog-thread-menu"><summary aria-label="Действия с диалогом"><MoreHorizontal size={20}/></summary><div onClick={e=>{if(e.target.closest("button")) e.currentTarget.parentElement.open=false;}}><button type="button" onClick={()=>setInfoOpen(!infoOpen)}>Сведения и действия</button>{inboxSelected && onCreateLead ? <button type="button" onClick={()=>onCreateLead(activeGroup, linkMessageId)}>Создать заявку</button> : null}{inboxSelected && activeGroup?.channel === "max" && runtime.recoverMaxImages ? <button type="button" disabled={!!recoveringImage} onClick={recoverChatImages}>Восстановить фото MAX</button> : null}{inboxSelected ? <button type="button" onClick={()=>{setMailFolder(mailFolder === "ignored" ? "all" : "ignored");setChannel("");setSelectedSite("");setQuery("");}}>{mailFolder === "ignored" ? "Все диалоги" : "Не учитывать: посмотреть"}</button> : null}{lead?<button type="button" onClick={()=>onLead(lead.id)}>Открыть карточку клиента</button>:null}{active&&runtime.createTelegramLink?<button type="button" onClick={makeTelegramLink}>Привязать Telegram</button>:null}{active&&runtime.createMaxLink?<button type="button" onClick={makeMaxLink}>Привязать MAX</button>:null}{active&&!inboxSelected?<button type="button" onClick={()=>onCreate(activeId)}>Записать звонок</button>:null}</div></details></div></header>
         <section className="inbox-info" hidden={!infoOpen}>        <ClientInfoBar compact state={state} lead={lead} site={active} client={client} messages={inboxSelected ? activeGroup?.messages : undefined} source={inboxSelected ? channelName(activeGroup?.channel) : undefined}/>
         {lead && (runtime.mode === 'demo' || runtime.capabilities?.includes('*') || runtime.capabilities?.includes('clients.manage')) ? <details className="dialog-owners"><summary>Ответственные за переписку · {dialogOwners.length || 'не назначены'}</summary><div>{state.employees.filter((person) => person.active || dialogOwners.includes(person.id)).map((person) => <label key={person.id}><input type="checkbox" checked={dialogOwners.includes(person.id)} onChange={(event) => setDialogOwners((ids) => event.target.checked ? [...ids, person.id] : ids.filter((id) => id !== person.id))}/>{person.name}</label>)}<button type="button" className="button primary" disabled={savingDialogOwners} onClick={saveDialogOwners}>{savingDialogOwners ? 'Сохраняем…' : 'Сохранить ответственных'}</button></div></details> : null}
         {inboxSelected && linkMessageId && runtime.assignCommunication && mailFolder !== 'ignored' ? <div className="unassigned-link-bar"><strong>{activeGroup?.channel !== 'email' ? 'Связать диалог' : 'Связать сообщение'}</strong><AssignmentTargetSelect state={state} value={assignments[linkMessageId] || ''} onChange={(event) => setAssignments((current) => ({ ...current, [linkMessageId]: event.target.value }))}/><button className="button primary" type="button" disabled={!assignments[linkMessageId]} onClick={() => assignMessage(linkMessageId)}>Привязать</button>{onCreateLead ? <button className="button" type="button" onClick={() => onCreateLead(activeGroup, linkMessageId)}>Новая заявка</button> : null}</div> : null}
         {telegramLink&&active&&!inboxSelected?<div className="telegram-link"><span>Ссылка клиенту: <a href={telegramLink} target="_blank" rel="noopener noreferrer">{telegramLink}</a></span><button onClick={()=>navigator.clipboard.writeText(telegramLink).then(()=>notify('Ссылка скопирована')).catch(()=>notify('Не удалось скопировать ссылку',true))}>Скопировать</button><button aria-label="Скрыть ссылку" onClick={()=>setTelegramLink('')}><X size={14}/></button></div>:null}
-        {!inboxSelected && latestIncoming?.channel==='email'?<div className="communication-assistant"><button onClick={()=>setAssistantOpen((value)=>!value)}>{assistantOpen?'Скрыть помощника':'Помощник по переписке'}</button>{assistantOpen?<div><strong>Кратко</strong><p>{assistantSummary}</p><button disabled={!latestIncoming} onClick={()=>{setSendChannel('email');setSubject(latestIncoming?.subject?`Re: ${latestIncoming.subject.replace(/^Re:\s*/i,'')}`:'');setMessage(`Здравствуйте! Спасибо за сообщение${latestIncoming?.subject?` по теме «${latestIncoming.subject}»`:''}. Мы уточним информацию и вернёмся к вам с ответом.`);}}>Подготовить черновик</button><small>Черновик составлен по шаблону. Проверьте его перед отправкой.</small></div>:null}</div>:null}
+        {!draft && !inboxSelected && !message && !files.length && mailFolder==='all' && context.item===latestIncoming && latestIncoming?.channel==='email' && !['closed','waiting'].includes(latestIncoming.workflowStatus)?<div className="communication-assistant"><button onClick={()=>setAssistantOpen((value)=>!value)}>{assistantOpen?'Скрыть помощника':'Помощник по переписке'}</button>{assistantOpen?<div><strong>Кратко</strong><p>{assistantSummary}</p><button disabled={!latestIncoming} onClick={()=>{setSendChannel('email');setSubject(latestIncoming?.subject?`Re: ${latestIncoming.subject.replace(/^Re:\s*/i,'')}`:'');setMessage(`Здравствуйте! Спасибо за сообщение${latestIncoming?.subject?` по теме «${latestIncoming.subject}»`:''}. Мы уточним информацию и вернёмся к вам с ответом.`);}}>Подготовить черновик</button><small>Черновик составлен по шаблону. Проверьте его перед отправкой.</small></div>:null}</div>:null}
         {inboxSelected && activeGroup?.channel === 'email' && runtime.batchCommunications?<div className="communication-batch"><label><input type="checkbox" checked={!!thread.length&&thread.every((item)=>selectedMessages.includes(item.id))} onChange={(event)=>setSelectedMessages(event.target.checked?thread.map((item)=>item.id):[])}/>Все в диалоге</label><span>Выбрано: {selectedMessages.length}</span>{selectedMessages.length?<><select aria-label="Клиент для выбранных писем" value={batchSite} onChange={(event)=>setBatchSite(event.target.value)}><option value="">Объект клиента</option>{state.sites.map((site)=><option key={site.id} value={site.id}>{state.clients.find((row)=>row.id===site.clientId)?.name||'Клиент'} · {site.name}</option>)}</select><button className="button" disabled={!batchSite||batchBusy} onClick={()=>runBatch('assign')}>Привязать</button><button className="button" disabled={batchBusy} onClick={()=>runBatch(mailFolder==='ignored'?'restore':'ignore')}>{mailFolder==='ignored'?'Вернуть':'Не учитывать'}</button></>:null}</div>:null}</section>
         <div className="message-thread" ref={threadRef} tabIndex={0} onWheel={(e)=>{if(e.deltaY<0)readingHistory.current=true;}} onTouchMove={()=>{readingHistory.current=true;}} onKeyDown={(e)=>{if(["Home","PageUp","ArrowUp"].includes(e.key))readingHistory.current=true;}} onLoadCapture={()=>{const el=threadRef.current;if(el&&!readingHistory.current)el.scrollTop=el.scrollHeight;}} onScroll={(e)=>{const el=e.currentTarget;nearBottom.current=el.scrollHeight-el.scrollTop-el.clientHeight<80;if(nearBottom.current)readingHistory.current=false;}}>{thread.map((item)=>{
           const caption=messageCaption(item);
@@ -320,10 +358,20 @@ export function Communications({ state, search, command, runtime = { mode: 'demo
             <footer><span>{item.direction==='incoming'?(senderOf(item)||client?.name||'Клиент'):(employee(item.authorId,state)?.name||'ЭФТ')}</span><span className={`delivery-status ${item.deliveryStatus==='error'?'error':''}`} title={item.deliveryError||status[0]}><StatusIcon size={12}/>{status[0]}</span><time>{dateLabel(item.createdAt)}</time></footer>
           </article>;
         })}{!thread.length?<Empty title="В этом канале сообщений нет">Напишите первое сообщение ниже.</Empty>:null}</div>
-        {draft && hiddenDraft!==draft.item.id && !message && !files.length && !replyTo ?
+        {draft && draft.item.channel===destination && hiddenDraft!==draft.item.id && !message && !replyTo ?
           <DraftPreview draft={draft} insert={insertDraft} hide={()=>setHiddenDraft(draft.item.id)} disabled={busy}/> : null}
         {inboxSelected?<form className="message-composer unassigned-composer external-compose" onSubmit={replyToUnassigned}><div className="compose-destination">Клиент · {activeGroup?.sender} · {channelName(activeGroup?.channel)}</div>{replyTo?<div className="reply-preview"><Reply size={14}/><span><strong>Ответ на сообщение</strong>{briefs.get(replyTo.id)?.title || replyTo.text}</span><button type="button" aria-label="Сбросить ответ" onClick={()=>setReplyTo(null)}><X size={14}/></button></div>:null}{activeGroup?.channel === 'email'?<input aria-label="Тема ответа" value={subject} onChange={(event)=>setSubject(event.target.value)} placeholder="Тема письма" maxLength={500}/>:null}<DraftAttachments key={activeId} files={files} setFiles={setFiles} busy={busy}/><div className="unassigned-composer-row"><VoiceInput><textarea aria-label="Ответ клиенту" value={message} onChange={(event)=>{setSelectedSite(activeId);setMessage(event.target.value);}} placeholder={activeGroup?.channel==='max'?'Ответить в MAX…':activeGroup?.channel==='avito'?'Ответить в Авито…':'Ответить по почте…'} rows={2} maxLength={activeGroup?.channel==='avito'?1000:20000} required={!files.length}/></VoiceInput><input ref={fileInput} disabled={busy} hidden type="file" multiple accept={attachmentAccept} onChange={attachmentInput.pick}/><button className="button attach-button" type="button" aria-label="Прикрепить фото или файл" title={attachmentTip} disabled={busy||mailFolder==='ignored'} onClick={()=>fileInput.current?.click()}><Paperclip size={18}/></button><button className="button primary" type="submit" disabled={busy||!linkMessageId||!runtime.replyUnassigned||mailFolder==='ignored'||(!message.trim()&&!files.length)}><Send size={17}/>{busy?'Отправляем…':'Ответить'}</button></div><small>Ответ и вложения уйдут в {activeGroup?.channel==='max'?'этот MAX-диалог':activeGroup?.channel==='avito'?'этот диалог Авито (документы — ссылкой на 30 дней)':'переписку по почте'} и сохранятся в CRM.</small></form>:<form className={`message-composer ${['note','call'].includes(sendChannel) ? 'internal-compose' : 'external-compose'}`} onSubmit={send}><div className="compose-destination">{['note','call'].includes(sendChannel) ? 'Внутренняя запись · видят сотрудники CRM' : `Сообщение клиенту · ${client?.name || 'Клиент'} · ${channelName(sendChannel)}`}</div>{replyTo?<div className="reply-preview"><Reply size={14}/><span><strong>Ответ на сообщение</strong>{briefs.get(replyTo.id)?.title || replyTo.text}</span><button type="button" onClick={()=>setReplyTo(null)}><X size={14}/></button></div>:null}{sendChannel==='email'?<input value={subject} onChange={(event)=>setSubject(event.target.value)} placeholder="Тема письма" maxLength={500}/>:null}<DraftAttachments key={activeId} files={files} setFiles={setFiles} busy={busy}/><details className="inbox-quick"><summary>Быстрые ответы</summary><div className="quick-replies">{templates.map((item)=><button type="button" key={item.id} title={item.text} onClick={()=>setMessage((current)=>current?`${current}\n${item.text}`:item.text)}>{item.title}</button>)}</div></details><div className="composer-row"><select aria-label="Канал отправки" value={sendChannel} onChange={(event)=>{if((message.trim()||files.length)&&['note','call'].includes(sendChannel)&&!['note','call'].includes(event.target.value)&&!window.confirm('Перенести содержимое внутренней записи в сообщение клиенту?'))return; setSendChannel(event.target.value); }}><option value="email">Почта</option><option value="telegram">Telegram</option><option value="whatsapp">WhatsApp</option><option value="max">MAX</option><option value="avito">Авито</option><option value="note">Внутренняя заметка</option><option value="call">Итог звонка</option></select><VoiceInput><textarea aria-label="Новое сообщение" value={message} onChange={(event)=>{setSelectedSite(activeId);setMessage(event.target.value);}} placeholder={sendChannel==="avito"?"Ответить в Авито…":"Введите сообщение…"} rows={2} maxLength={sendChannel==='avito'?1000:20000} required={!files.length}/></VoiceInput><input ref={fileInput} disabled={busy} hidden type="file" multiple accept={attachmentAccept} onChange={attachmentInput.pick}/><button type="button" disabled={busy} className="button attach-button" aria-label="Прикрепить фото или файл" title={attachmentTip} onClick={()=>fileInput.current?.click()}><Paperclip size={18}/></button><button className="button primary" aria-label="Отправить" disabled={busy||(!message.trim()&&!files.length)}><Send size={18}/></button></div><small>{['note','call'].includes(sendChannel)?'Запись останется внутри CRM.':sendChannel==='avito'?'Авито: фото отправляется изображением, документы — ссылкой на скачивание на 30 дней. Текст до 1000 символов.':activeConnector?.status==='active'?'Канал подключён: сообщение будет отправлено адресату.':'Канал ожидает подключения: сообщение надёжно сохранится в CRM.'}</small></form>}</>:<Empty title="Выберите диалог"/>}</section>
 
+      {cardOpen && <SalesPanel key={'panel-'+activeId} context={context} client={client} site={active} lead={lead} files={conversationFiles}
+        onLead={onLead} drawer={!wide} library={openLibrary} close={closePanel}
+        restore={draft && draft.item.id===hiddenDraft && !message && !replyTo && draft.item.channel===destination
+          ? ()=>{setHiddenDraft('');setDrawer(false);} : null}/>}
+      {library && current && <Suspense fallback={<span role="status">Открываем библиотеку…</span>}>
+        <EftLibrary key={activeId+'|'+destination} initial={library} context={context} templates={templates}
+          recipient={[client?.name,channelName(destination)].filter(Boolean).join(' · ')}
+          message={message} files={files} limit={destination==='avito'?1000:20000}
+          close={()=>setLibrary('')} insert={insertMaterials}/>
+      </Suspense>}
     </div>}
   </section>;
 }

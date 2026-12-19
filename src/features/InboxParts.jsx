@@ -60,7 +60,8 @@ export function BriefCard({brief, source}) {
 export function DraftPreview({draft,insert,hide,disabled}) {
   return <aside className="inbox-draft" aria-label="Черновик ответа">
     <div><strong><Sparkles size={16}/>Черновик ответа</strong><p>{draft.text}</p></div>
-    <button type="button" className="draft-insert" disabled={disabled} onClick={insert}>Вставить</button>
+    <button type="button" className="draft-insert" disabled={disabled} onClick={()=>insert()}>Вставить в ответ</button>
+    <button type="button" className="draft-edit" disabled={disabled} onClick={()=>insert(true)}>Изменить</button>
     <button type="button" className="draft-dismiss" aria-label="Скрыть черновик" onClick={hide}><X size={16}/></button>
   </aside>;
 }
