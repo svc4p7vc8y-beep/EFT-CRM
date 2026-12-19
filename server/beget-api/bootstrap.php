@@ -172,7 +172,11 @@ function crm_capabilities(string $role): array {
 
 // Keep the legacy short settings row as a fallback until the first successful save.
 function crm_communication_texts_table(): void {
+    // MySQL DDL implicitly commits even when the table already exists.
+    static $ready = false;
+    if ($ready) return;
     crm_db()->exec("CREATE TABLE IF NOT EXISTS crm_communication_texts (id TINYINT UNSIGNED PRIMARY KEY, body MEDIUMTEXT NOT NULL, updated_by BIGINT UNSIGNED NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    $ready = true;
 }
 
 function crm_settings_ensure(): void {
