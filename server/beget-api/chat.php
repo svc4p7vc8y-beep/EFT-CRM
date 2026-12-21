@@ -241,8 +241,9 @@ function crm_chat_handle(string $action, string $method): void {
                 : ($db->prepare('SELECT u.id FROM crm_chat_members m JOIN crm_users u ON u.id=m.user_id AND u.active=1 WHERE m.thread_id=?'));
             if ($recipients instanceof PDOStatement) { $recipients->execute([$threadId]); $recipients = $recipients->fetchAll(PDO::FETCH_COLUMN); }
             $preview = $body !== '' ? $body : 'Файл: ' . $attachments[0]['name'];
+            $title = $user['displayName'] . ' · ' . ($thread['thread_type'] === 'direct' ? 'Личное сообщение' : $thread['title']);
             foreach ($recipients as $recipientId) if ((int)$recipientId !== $userId) {
-                crm_push_emit((int)$recipientId, 'message', $thread['title'], $user['displayName'] . ': ' . $preview, '#chat/' . $threadId, 'chat:' . $messageId);
+                crm_push_emit((int)$recipientId, 'message', $title, $preview, '#chat/' . $threadId, 'chat:' . $messageId);
             }
             $db->commit();
         } catch (Throwable $error) { if ($db->inTransaction()) $db->rollBack(); foreach ($stored as $path) @unlink($path); throw $error; }

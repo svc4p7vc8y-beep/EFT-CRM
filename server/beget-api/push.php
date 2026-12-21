@@ -95,11 +95,25 @@ function crm_push_details(string $title, string $targetPath, string $eventKey): 
     return [$title, $targetPath];
 }
 
+function crm_push_preview(string $body, string $subject = '', string $attachments = '[]'): string {
+    $text = trim(preg_replace('/\s+/u', ' ', $body) ?? '');
+    if ($text === '') {
+        foreach ((array)json_decode($attachments, true) as $item) {
+            if (is_array($item) && !empty($item['name']) && !empty($item['key'])) {
+                $text = 'Файл · ' . $item['name'];
+                break;
+            }
+        }
+        if ($text === '') $text = trim($subject) ?: 'Новое вложение';
+    }
+    return mb_strlen($text) > 200 ? rtrim(mb_substr($text, 0, 199)) . '…' : $text;
+}
+
 function crm_push_emit(int $userId, string $kind, string $title, string $body, string $targetPath, string $eventKey): bool {
     if (!in_array($kind, ['task', 'message', 'reminder'], true) || !preg_match('~^#(?:tasks|task/[A-Za-z0-9_-]{1,36}|communications|client/[A-Za-z0-9%_-]+|chat/[A-Za-z0-9_-]{1,36})(?:\?(?:event|message)=[A-Za-z0-9_-]{1,64})?$~', $targetPath)) return false;
     [$title, $targetPath] = crm_push_details($title, $targetPath, $eventKey);
     $statement = crm_db()->prepare('INSERT IGNORE INTO crm_notifications (user_id, kind, title, body, target_path, event_key) VALUES (?, ?, ?, ?, ?, ?)');
-    $statement->execute([$userId, $kind, mb_substr($title, 0, 180), mb_substr($body, 0, 300), $targetPath, mb_substr($eventKey, 0, 190)]);
+    $statement->execute([$userId, $kind, mb_substr($title, 0, 180), $kind === 'message' ? crm_push_preview($body) : mb_substr($body, 0, 300), $targetPath, mb_substr($eventKey, 0, 190)]);
     return $statement->rowCount() === 1;
 }
 
@@ -110,6 +124,20 @@ function crm_push_emit_for_employee(string $employeeId, string $kind, string $ti
     foreach ($statement->fetchAll(PDO::FETCH_COLUMN) as $userId) crm_push_emit((int)$userId, $kind, $title, $body, $targetPath, $eventKey);
 }
 
+function crm_push_sent_message(array $event): bool {
+    return !empty($event['author_id']) && (
+        ($event['direction'] === 'outgoing' && in_array($event['delivery_status'], ['sent','delivered'], true)) ||
+        ($event['direction'] === 'internal' && $event['delivery_status'] === 'internal')
+    );
+}
+
+function crm_push_after_send(string $siteId, string $id, array $author): void {
+    try {
+        $key = crm_push_notify_site($siteId, $id, $author);
+        if ($key !== null) crm_push_dispatch(50, $key);
+    } catch (Throwable $error) { error_log('EFT CRM outgoing notification failed: '.$error->getMessage()); }
+}
+
 function crm_push_notify_lead_activity(string $siteId, string $eventId, string $title, string $body, array $recipientIds = [], int $authorUserId = 0): void {
     if ($siteId === '') return;
     $lead = crm_db()->prepare('SELECT id, owner_employee_id, owner_employee_ids_json FROM crm_leads WHERE site_id=? ORDER BY created_at DESC LIMIT 1');
@@ -118,24 +146,26 @@ function crm_push_notify_lead_activity(string $siteId, string $eventId, string $
     if (!$row) return;
     $target = '#client/' . rawurlencode((string)$row['id']);
     $eventKey = 'lead-message:' . $eventId;
-    $ownerId = (string)($row['owner_employee_id'] ?? '');
-    if ($ownerId === '') {
-        $site = crm_db()->prepare('SELECT manager_employee_id FROM crm_sites WHERE id=?');
-        $site->execute([$siteId]);
-        $ownerId = (string)($site->fetchColumn() ?: '');
-    }
+    $site = crm_db()->prepare('SELECT manager_employee_id FROM crm_sites WHERE id=?');
+    $site->execute([$siteId]);
     $owners = json_decode((string)($row['owner_employee_ids_json'] ?? '[]'), true);
-    $employeeIds = array_values(array_unique(array_filter([...$recipientIds, ...(is_array($owners) ? $owners : []), $ownerId])));
-    $activeRecipients=[];
-    if ($employeeIds) {
-        $placeholders = implode(',', array_fill(0, count($employeeIds), '?'));
-        $recipients = crm_db()->prepare("SELECT id FROM crm_users WHERE active=1 AND employee_id IN ($placeholders)");
-        $recipients->execute($employeeIds);
-        foreach ($activeRecipients=$recipients->fetchAll(PDO::FETCH_COLUMN) as $userId) if ((int)$userId !== $authorUserId) crm_push_emit((int)$userId, 'message', $title, $body, $target, $eventKey);
+    $employeeIds = array_filter([...$recipientIds, ...(is_array($owners) ? $owners : []), $row['owner_employee_id'], $site->fetchColumn()]);
+    $users = crm_db()->prepare("SELECT u.id,u.employee_id,u.role,p.all_lead_messages_enabled,p.all_events_enabled,m.user_id AS thread_member_id
+        FROM crm_users u LEFT JOIN crm_notification_preferences p ON p.user_id=u.id
+        LEFT JOIN crm_chat_threads t ON t.thread_type='lead' AND t.context_id=?
+        LEFT JOIN crm_chat_members m ON m.thread_id=t.id AND m.user_id=u.id WHERE u.active=1");
+    $users->execute([$row['id']]);
+    $participants = $subscribers = $admins = [];
+    foreach ($users->fetchAll() as $user) {
+        if (!crm_can($user,'clients.view') && !crm_can($user,'clients.manage')) continue;
+        $id = (int)$user['id'];
+        if ($user['thread_member_id'] || in_array($user['employee_id'], $employeeIds, true)) $participants[] = $id;
+        if ($user['all_lead_messages_enabled'] || $user['all_events_enabled']) $subscribers[] = $id;
+        if (in_array($user['role'], ['owner','admin'], true)) $admins[] = $id;
     }
-    if (!$activeRecipients) foreach (crm_db()->query("SELECT id FROM crm_users WHERE active=1 AND role IN ('owner','admin')")->fetchAll(PDO::FETCH_COLUMN) as $userId) crm_push_emit((int)$userId,'message',$title,$body,$target,$eventKey);
-    $all = crm_db()->query('SELECT u.id,u.role FROM crm_users u JOIN crm_notification_preferences p ON p.user_id=u.id WHERE u.active=1 AND (p.all_lead_messages_enabled=1 OR p.all_events_enabled=1)');
-    foreach ($all->fetchAll() as $recipient) if ((int)$recipient['id'] !== $authorUserId && (crm_can($recipient, 'clients.view') || crm_can($recipient, 'clients.manage'))) crm_push_emit((int)$recipient['id'], 'message', $title, $body, $target, $eventKey);
+    foreach (array_unique(array_merge($participants ?: $admins, $subscribers)) as $id) {
+        if ($id !== $authorUserId) crm_push_emit($id,'message',$title,$body,$target,$eventKey);
+    }
 }
 
 // Allow two scheduled 15-minute polls to recover a missed webhook. The
@@ -154,37 +184,46 @@ function crm_push_read_lead(int $userId, string $leadId): void {
     $statement->execute([$userId, '#client/' . rawurlencode($leadId)]);
 }
 
-function crm_push_notify_site(string $siteId, string $eventId): ?string {
+// Connector imports never pass an author. Only a successful CRM send may
+// generate an outbound alert, even when a provider replays the same message.
+function crm_push_notify_site(string $siteId, string $eventId, ?array $author = null): ?string {
     $db=crm_db();
-    $q=$db->prepare('SELECT channel,direction,is_ignored,body,subject,occurred_at FROM crm_communications WHERE id=?');$q->execute([$eventId]);$event=$q->fetch();
-    if (!$event || $event['direction']!=='incoming' || $event['is_ignored']) return null;
-    if (!crm_push_message_ttl($event['occurred_at'])) return null;
+    $q=$db->prepare('SELECT channel,direction,is_ignored,body,subject,attachments_json,occurred_at,author_id,delivery_status FROM crm_communications WHERE id=?');
+    $q->execute([$eventId]);
+    $event=$q->fetch();
+    if (!$event || $event['is_ignored'] || !crm_push_message_ttl($event['occurred_at'])) return null;
+    $authorId = (int)($author['id'] ?? 0);
+    if ($author === null) {
+        if ($event['direction'] !== 'incoming') return null;
+    } elseif (!$authorId || (int)$event['author_id'] !== $authorId ||
+              !crm_push_sent_message($event)) return null;
     $siteId=crm_resolve_site($siteId);
     $channel=(string)$event['channel'];
-    $label=['email'=>'Почта','telegram'=>'Telegram','max'=>'MAX','avito'=>'Авито','whatsapp'=>'WhatsApp'][$channel] ?? $channel;
-    $title='Новое сообщение · '.$label;
-    $body=trim((string)$event['body']) ?: (trim((string)$event['subject']) ?: 'Новое вложение');
+    $label=['email'=>'Почта','telegram'=>'Telegram','max'=>'MAX','avito'=>'Авито','whatsapp'=>'WhatsApp','note'=>'Заметка','call'=>'Звонок'][$channel] ?? $channel;
+    $title=$authorId ? ($author['displayName'] ?? 'Сотрудник').' · '.$label : 'Новое сообщение · '.$label;
+    $body=crm_push_preview((string)$event['body'], (string)$event['subject'], (string)$event['attachments_json']);
     $target='#communications?message='.$eventId;$key='message:'.$eventId;
     if ($siteId!=='') {
         $db->prepare("UPDATE crm_client_visibility v JOIN crm_sites s ON s.client_id=v.client_id JOIN crm_communications c ON c.id=? SET v.hidden_at=NULL WHERE s.id=? AND c.direction='incoming' AND c.occurred_at>=v.hidden_at")->execute([$eventId,$siteId]);
         $q=$db->prepare('SELECT id FROM crm_leads WHERE site_id=? ORDER BY created_at DESC LIMIT 1');$q->execute([$siteId]);$lead=$q->fetchColumn();
         if ($lead) {
             $target='#client/'.rawurlencode((string)$lead);$key='lead-message:'.$eventId;
-            crm_push_notify_lead_activity($siteId,$eventId,$title,$body);
+            crm_push_notify_lead_activity($siteId,$eventId,$title,$body,[],$authorId);
         } else {
             $q=$db->prepare('SELECT manager_employee_id FROM crm_sites WHERE id=?');$q->execute([$siteId]);$manager=(string)($q->fetchColumn() ?: '');
-            crm_push_emit_for_employee($manager,'message',$title,$body,$target,$key);
-            crm_push_emit_all('message',$title,$body,$target,$key);
-            $q=$db->prepare('SELECT 1 FROM crm_users WHERE employee_id=? AND active=1');$q->execute([$manager]);
-            if (!$q->fetchColumn()) foreach ($db->query("SELECT id FROM crm_users WHERE active=1 AND role IN ('owner','admin')")->fetchAll(PDO::FETCH_COLUMN) as $id) crm_push_emit((int)$id,'message',$title,$body,$target,$key);
+            $q=$db->prepare('SELECT id,role FROM crm_users WHERE employee_id=? AND active=1');$q->execute([$manager]);
+            $recipients=array_filter($q->fetchAll(), static fn($u)=>crm_can($u,'clients.view') || crm_can($u,'clients.manage'));
+            if (!$recipients) $recipients=$db->query("SELECT id FROM crm_users WHERE active=1 AND role IN ('owner','admin')")->fetchAll();
+            foreach ($recipients as $u) if ((int)$u['id'] !== $authorId) crm_push_emit((int)$u['id'],'message',$title,$body,$target,$key);
+            crm_push_emit_all('message',$title,$body,$target,$key,$authorId);
         }
     } else {
         $users=$db->query("SELECT u.id,u.role,p.all_lead_messages_enabled,p.all_events_enabled FROM crm_users u LEFT JOIN crm_notification_preferences p ON p.user_id=u.id WHERE u.active=1")->fetchAll();
-        foreach ($users as $user) if (crm_can_handle_unassigned($user,$channel) && (in_array($user['role'],['owner','admin'],true) || $user['all_lead_messages_enabled'] || $user['all_events_enabled'])) crm_push_emit((int)$user['id'],'message',$title,$body,$target,$key);
+        foreach ($users as $user) if ((int)$user['id'] !== $authorId && crm_can_handle_unassigned($user,$channel) && (in_array($user['role'],['owner','admin'],true) || $user['all_lead_messages_enabled'] || $user['all_events_enabled'])) crm_push_emit((int)$user['id'],'message',$title,$body,$target,$key);
     }
     if ($channel==='max') {
         $config=crm_integration_config('max');$ids=array_map('intval',(array)($config['notification_user_ids'] ?? []));
-        foreach ($db->query('SELECT id,role FROM crm_users WHERE active=1')->fetchAll() as $user) if (in_array((int)$user['id'],$ids,true) && crm_can($user,'clients.manage')) crm_push_emit((int)$user['id'],'message',$title,$body,$target,$key);
+        foreach ($db->query('SELECT id,role FROM crm_users WHERE active=1')->fetchAll() as $user) if ((int)$user['id'] !== $authorId && in_array((int)$user['id'],$ids,true) && crm_can($user,'clients.manage')) crm_push_emit((int)$user['id'],'message',$title,$body,$target,$key);
     }
     return $key;
 }
@@ -230,7 +269,8 @@ function crm_push_deliver(int $limit, ?string $eventKey, callable $send): int {
                 FROM crm_notifications WHERE ".crm_push_pending_filter()."
                 AND push_attempts < 3 AND next_attempt_at <= NOW()";
         if ($eventKey !== null) $sql .= ' AND event_key=?';
-        $sql .= ' ORDER BY id LIMIT ' . max(1, min(50, $limit)) . ' FOR UPDATE';
+        // A specific message goes to its entire audience. Keep cron batches bounded.
+        $sql .= ' ORDER BY id' . ($eventKey === null ? ' LIMIT ' . max(1, min(50, $limit)) : '') . ' FOR UPDATE';
         $query = $db->prepare($sql);
         $query->execute($eventKey === null ? [] : [$eventKey]);
         $claimed = $query->fetchAll();
@@ -239,8 +279,8 @@ function crm_push_deliver(int $limit, ?string $eventKey, callable $send): int {
         $db->commit();
     } catch (Throwable $error) { if ($db->inTransaction()) $db->rollBack(); throw $error; }
     if (!$claimed) return 0;
-    $subscriptions = $db->prepare('SELECT id, endpoint, p256dh, auth_key FROM crm_push_subscriptions WHERE user_id=? AND active=1 AND created_at<=? ORDER BY updated_at DESC, id DESC LIMIT 20');
-    $source = $db->prepare('SELECT occurred_at, direction, is_ignored, is_read FROM crm_communications WHERE id=?');
+    $subscriptions = $db->prepare('SELECT id, endpoint, p256dh, auth_key FROM crm_push_subscriptions WHERE user_id=? AND active=1 AND created_at<=? ORDER BY updated_at DESC, id DESC');
+    $source = $db->prepare('SELECT occurred_at, direction, is_ignored, is_read, author_id, delivery_status FROM crm_communications WHERE id=?');
     $pending = $db->prepare('UPDATE crm_notifications SET push_pending_devices=? WHERE id=?');
     $unread = $db->prepare('SELECT 1 FROM crm_notifications WHERE id=? AND read_at IS NULL AND push_sent_at IS NULL');
     $deactivate = $db->prepare('UPDATE crm_push_subscriptions SET active=0 WHERE id=?');
@@ -255,7 +295,8 @@ function crm_push_deliver(int $limit, ?string $eventKey, callable $send): int {
             $source->execute([$match[1]]);
             $event = $source->fetch();
             if ($event && $event['direction'] !== 'internal') {
-                $ttl = $event['direction'] === 'incoming' && !$event['is_ignored'] && !$event['is_read']
+                $incoming = $event['direction'] === 'incoming' && !$event['is_read'];
+                $ttl = !$event['is_ignored'] && ($incoming || crm_push_sent_message($event))
                     ? min($ttl, crm_push_message_ttl($event['occurred_at'])) : 0;
             }
         }
@@ -268,7 +309,7 @@ function crm_push_deliver(int $limit, ?string $eventKey, callable $send): int {
             $devices = array_filter($devices, static fn($device) => in_array((int)$device['id'], $retryIds, true));
         }
         if (!$devices) { $complete->execute([(int)$row['id']]); continue; }
-        $payload = json_encode(['title' => $row['title'], 'body' => $row['body'], 'url' => $row['target_path'], 'tag' => 'eft-' . $row['id']], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $payload = json_encode(['title' => $row['title'], 'body' => crm_push_display_body($row), 'url' => $row['target_path'], 'tag' => 'eft-' . $row['id']], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $remaining = array_map('intval', array_column($devices,'id'));
         $pending->execute([json_encode($remaining), $row['id']]);
         $expires = time()+$ttl;
@@ -290,13 +331,27 @@ function crm_push_deliver(int $limit, ?string $eventKey, callable $send): int {
     return $sent;
 }
 
+function crm_push_display_body(array $row): string {
+    if (!preg_match('/^Откройте заявку для ответа[.!]?$/u', trim($row['body'])) ||
+        !preg_match('/^lead-message:([a-zA-Z0-9_-]{1,36})$/D', $row['event_key'], $event) ||
+        !preg_match('~^#client/([a-zA-Z0-9_-]{1,36})(?:\?|$)~', $row['target_path'], $lead)) return $row['body'];
+    // Read through old templates only for the original lead. Never re-enqueue them.
+    $q = crm_db()->prepare('SELECT c.body,c.subject,c.attachments_json FROM crm_communications c JOIN crm_leads l ON l.site_id=c.site_id WHERE c.id=? AND l.id=? AND c.is_ignored=0');
+    $q->execute([$event[1],$lead[1]]);
+    $source = $q->fetch();
+    return $source ? crm_push_preview($source['body'], (string)$source['subject'], (string)$source['attachments_json']) : 'Сообщение по заявке';
+}
+
 function crm_push_list(int $userId): array {
     crm_schema_ensure_v30();
-    $statement = crm_db()->prepare('SELECT id, kind, title, body, target_path, event_key, created_at, read_at FROM crm_notifications WHERE user_id=? ORDER BY id DESC LIMIT 60');
+    $prefs = crm_push_preferences($userId);
+    $showMessages = $prefs['message'] || $prefs['allEvents'];
+    $statement = crm_db()->prepare('SELECT id, kind, title, body, target_path, event_key, created_at, read_at, TIMESTAMPDIFF(SECOND,created_at,NOW()) AS age_seconds FROM crm_notifications WHERE user_id=? ORDER BY id DESC LIMIT 60');
     $statement->execute([$userId]);
-    $rows = array_map(static function(array $row): array {
+    $rows = array_map(static function(array $row) use ($showMessages): array {
         [$title, $target] = crm_push_details((string)$row['title'], (string)$row['target_path'], (string)$row['event_key']);
-        return ['id' => (int)$row['id'], 'kind' => $row['kind'], 'title' => mb_substr($title, 0, 180), 'body' => $row['body'], 'target' => $target,
+        return ['id' => (int)$row['id'], 'kind' => $row['kind'], 'title' => mb_substr($title, 0, 180), 'body' => crm_push_display_body($row), 'target' => $target,
+            'popup' => $showMessages && $row['kind'] === 'message' && $row['read_at'] === null && (int)$row['age_seconds'] < 120,
             'createdAt' => $row['created_at'], 'read' => $row['read_at'] !== null];
     }, $statement->fetchAll());
     $unread = crm_db()->prepare('SELECT COUNT(*) FROM crm_notifications WHERE user_id=? AND read_at IS NULL');

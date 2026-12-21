@@ -1,4 +1,17 @@
 import test from 'node:test';
+import { newMessageAlerts } from '../src/app/messageAlerts.js';
+
+test('popup queue skips the initial history, muted or read messages and stale poll results', () => {
+  const item = { id: 8, popup: true, kind: 'message', target: '#client/lead?event=id' };
+  const initial = newMessageAlerts(null, [item]);
+  assert.deepEqual(initial, { latest: 8, messages: [] });
+  const result = newMessageAlerts(initial.latest, [
+    { ...item, id: 12, popup: false }, { ...item, id: 11, read: true },
+    { ...item, id: 10, target: '#chat/a?message=10' }, { ...item, id: 9 }, item
+  ]);
+  assert.deepEqual(result.messages.map(x => x.id), [9, 10]);
+  assert.deepEqual(newMessageAlerts(result.latest, [item]), { latest: 12, messages: [] });
+});
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -24,8 +37,9 @@ test('push opens the precise client, task and chat destination', async () => {
   ];
   for (const destination of destinations) {
     let pending;
-    listeners.push({ data: { json: () => ({ title: 'CRM', url: destination }) }, waitUntil: (promise) => { pending = promise; } });
+    listeners.push({ data: { json: () => ({ title: 'CRM', body: 'Сколько стоит дом 90 м²?', url: destination }) }, waitUntil: (promise) => { pending = promise; } });
     await pending;
+    assert.equal(shown.at(-1).body, 'Сколько стоит дом 90 м²?');
     assert.equal(shown.at(-1).data.url, destination);
   }
   let navigated = '';

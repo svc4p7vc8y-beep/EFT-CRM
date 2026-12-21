@@ -34,7 +34,9 @@ import '@fontsource/golos-text/latin-400.css';
 import '@fontsource/golos-text/latin-500.css';
 import '@fontsource/golos-text/latin-600.css';
 import '@fontsource/golos-text/latin-700.css';
+import { newMessageAlerts } from './messageAlerts.js';
 import './app.css';
+import './message-alert.css';
 import './operations.css';
 import '../features/communications.css';
 import './mobile.css';
@@ -92,7 +94,15 @@ export function App({ runtime = { mode: 'demo' } }) {
   const [focusEventId, setFocusEventId] = useState(initialRoute.focusEventId || '');
   const [focusMessageId, setFocusMessageId] = useState(initialRoute.focusMessageId || '');
   const swipeStart = useRef(null);
-  const seenChatNotifications = useRef(null);
+  const lastNotification = useRef({ user: null, id: null });
+  const [alerts, setAlerts] = useState([]);
+  const alert = alerts[0];
+  const dismissAlert = () => setAlerts(queue => queue.slice(1));
+  useEffect(() => {
+    if (!alert || toast) return undefined;
+    const timeout = window.setTimeout(dismissAlert, 7000);
+    return () => window.clearTimeout(timeout);
+  }, [alert, toast]);
   const [notificationUnread, setNotificationUnread] = useState(0);
   const [deletionUnlockedUntil, setDeletionUnlockedUntil] = useState(0);
   const [leadUnread, setLeadUnread] = useState(0);
@@ -134,27 +144,32 @@ export function App({ runtime = { mode: 'demo' } }) {
   }
   useEffect(() => { const change = () => { const route = getRoute(); setPage(route.page); setSelectedLead(route.leadId); setSelectedSite(route.siteId); setChatThreadId(route.chatId || ''); setFocusEventId(route.focusEventId || ''); setFocusMessageId(route.focusMessageId || ''); if (route.page !== 'chat') setChatContext(null); if (route.taskId) setModal({ type: 'task', id: route.taskId }); setSearch(''); setSidebar(false); setMobileSearch(false); }; window.addEventListener('hashchange', change); return () => window.removeEventListener('hashchange', change); }, []);
   useEffect(() => {
+    const user = liveSession ? sessionUser?.id : null;
+    if (lastNotification.current.user !== user) {
+      lastNotification.current = { user, id: null };
+      setAlerts([]);
+    }
     if (!liveSession || !runtime.notifications) return undefined;
     let active = true;
+    let loading = false;
     const refresh = () => {
-      if (document.visibilityState === 'hidden') return;
+      if (loading || document.visibilityState === 'hidden') return;
+      loading = true;
       runtime.notifications().then((result) => {
         if (!active) return;
         setNotificationUnread(Number(result.unread || 0));
         setLeadUnread(Number(result.leadUnread || 0));
-        const chatItems = (result.items || []).filter((item) => item.kind === 'message' && item.target?.startsWith('#chat/'));
-        if (seenChatNotifications.current) {
-          const fresh = chatItems.find((item) => !seenChatNotifications.current.has(item.id));
-          if (fresh) setToast({ text: `${fresh.title}: ${fresh.body}`, error: false, target: fresh.target });
-        }
-        seenChatNotifications.current = new Set(chatItems.map((item) => item.id));
-      }).catch(() => {});
+        const items = result.items || [];
+        const { latest, messages } = newMessageAlerts(lastNotification.current.id, items);
+        lastNotification.current.id = latest;
+        setAlerts(queue => [...queue.filter(old => items.some(item => item.id === old.id && item.popup && !item.read)), ...messages]);
+      }).catch(() => {}).finally(() => { loading = false; });
     };
     refresh(); const timer = window.setInterval(refresh, 15000);
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', refresh);
     return () => { active = false; window.clearInterval(timer); window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); };
-  }, [liveSession, runtime.notifications]);
+  }, [liveSession, sessionUser?.id, runtime.notifications]);
   useEffect(() => {
     if (!liveSession || page !== 'client' || !selectedLead || !leadUnread || !runtime.readLeadNotifications) return undefined;
     let active = true;
@@ -484,6 +499,14 @@ export function App({ runtime = { mode: 'demo' } }) {
       {page === 'attendance' ? <Attendance state={personnelState} command={command} search={search} runtime={runtime} notify={(text,error=false)=>setToast({text,error})}/> : null}
       {page === 'calendar' ? <Calendar state={state} search={search} onLead={openLead} onTask={taskProps.onOpen} /> : null}
       {page === 'settings' || page === 'crews' ? <StaffSettings key={page} state={personnelState} focus={page === 'crews' ? 'crews' : 'employees'} search={search} onEmployee={(id) => setModal({ type: 'employee-form', id })} onCrew={(id) => setModal({ type: 'crew-form', id })} command={mutate} runtime={runtime} /> : null}
-    </main><nav className="mobile-bottom-nav" aria-label="Быстрый переход" onTouchStart={(event) => beginTabSwipe(event, true)} onTouchEnd={endTabSwipe}><button className={`mobile-more-button ${sidebar || !['chat','tasks','leads','client','communications'].includes(page) ? 'active' : ''}`} aria-label="Открыть остальные разделы" aria-expanded={sidebar} onClick={() => setSidebar(true)}><svg className="mobile-more-mark" viewBox="0 0 28 24" fill="none" aria-hidden="true"><path d="M2 12 10 6 26 15" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/><path d="M2 19 10 13 26 22" stroke="currentColor" strokeWidth="3" strokeLinecap="round"/><path d="M10 1 26 10" stroke="currentColor" strokeWidth="3" strokeLinecap="round"/></svg><span>Ещё</span></button>{[['chat','Чат',MessageCircle],['tasks','Задачи',CheckSquare],['leads','Заявки',ClipboardList],['communications','Общение',MessageSquare]].map(([id,label,Icon]) => <button key={id} className={page === id || (page === 'client' && id === 'leads') ? 'active' : ''} aria-current={page === id || (page === 'client' && id === 'leads') ? 'page' : undefined} onClick={() => navigate(id)}><Icon size={21} /><span>{label}</span>{id === 'leads' && leadUnread ? <i title="Новые сообщения по заявкам">{leadUnread > 99 ? '99+' : leadUnread}</i> : null}{id === 'tasks' && openTaskCount ? <i>{openTaskCount > 99 ? '99+' : openTaskCount}</i> : null}</button>)}</nav></div><DocumentViewer sites={state.sites.map((site) => ({ id: site.id, label: `${state.clients.find((client) => client.id === site.clientId)?.name || 'Клиент'} · ${site.name}` }))} liveSession={liveSession} canSend={liveSession && (runtime.capabilities?.includes('*') || runtime.capabilities?.includes('clients.manage'))} canManageFiles={liveSession && sessionUser?.role !== 'viewer'} sendCommunication={sendCommunication} notify={(text) => setToast({ text, error: false })}/>{dialog}{toast ? <div className={`toast ${toast.error ? 'error' : ''}`} role={toast.error ? 'alert' : 'status'}>{toast.error ? <AlertCircle size={19} /> : <CircleCheck size={19} />}<span>{toast.text}</span>{toast.target ? <button className="text-link" onClick={() => { window.location.hash = toast.target; setToast(null); }}>Открыть</button> : null}<button className="icon-button" onClick={() => setToast(null)} aria-label="Закрыть уведомление"><X size={15} /></button></div> : null}
+    </main><nav className="mobile-bottom-nav" aria-label="Быстрый переход" onTouchStart={(event) => beginTabSwipe(event, true)} onTouchEnd={endTabSwipe}><button className={`mobile-more-button ${sidebar || !['chat','tasks','leads','client','communications'].includes(page) ? 'active' : ''}`} aria-label="Открыть остальные разделы" aria-expanded={sidebar} onClick={() => setSidebar(true)}><svg className="mobile-more-mark" viewBox="0 0 28 24" fill="none" aria-hidden="true"><path d="M2 12 10 6 26 15" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/><path d="M2 19 10 13 26 22" stroke="currentColor" strokeWidth="3" strokeLinecap="round"/><path d="M10 1 26 10" stroke="currentColor" strokeWidth="3" strokeLinecap="round"/></svg><span>Ещё</span></button>{[['chat','Чат',MessageCircle],['tasks','Задачи',CheckSquare],['leads','Заявки',ClipboardList],['communications','Общение',MessageSquare]].map(([id,label,Icon]) => <button key={id} className={page === id || (page === 'client' && id === 'leads') ? 'active' : ''} aria-current={page === id || (page === 'client' && id === 'leads') ? 'page' : undefined} onClick={() => navigate(id)}><Icon size={21} /><span>{label}</span>{id === 'leads' && leadUnread ? <i title="Новые сообщения по заявкам">{leadUnread > 99 ? '99+' : leadUnread}</i> : null}{id === 'tasks' && openTaskCount ? <i>{openTaskCount > 99 ? '99+' : openTaskCount}</i> : null}</button>)}</nav></div><DocumentViewer sites={state.sites.map((site) => ({ id: site.id, label: `${state.clients.find((client) => client.id === site.clientId)?.name || 'Клиент'} · ${site.name}` }))} liveSession={liveSession} canSend={liveSession && (runtime.capabilities?.includes('*') || runtime.capabilities?.includes('clients.manage'))} canManageFiles={liveSession && sessionUser?.role !== 'viewer'} sendCommunication={sendCommunication} notify={(text) => setToast({ text, error: false })}/>{dialog}
+    {!toast && alert ? <div key={alert.id} className="toast message-alert" role="status">
+      <MessageSquare size={20} aria-hidden="true"/>
+      <button type="button" className="message-alert-open" onClick={() => { window.location.hash = alert.target; dismissAlert(); }}>
+        <strong>{alert.title}</strong><span>{alert.body}</span>
+      </button>
+      <button type="button" className="icon-button" onClick={dismissAlert} aria-label="Закрыть уведомление"><X size={16}/></button>
+    </div> : null}
+    {toast ? <div className={`toast ${toast.error ? 'error' : ''}`} role={toast.error ? 'alert' : 'status'}>{toast.error ? <AlertCircle size={19} /> : <CircleCheck size={19} />}<span>{toast.text}</span>{toast.target ? <button className="text-link" onClick={() => { window.location.hash = toast.target; setToast(null); }}>Открыть</button> : null}<button className="icon-button" onClick={() => setToast(null)} aria-label="Закрыть уведомление"><X size={15} /></button></div> : null}
   </div>;
 }

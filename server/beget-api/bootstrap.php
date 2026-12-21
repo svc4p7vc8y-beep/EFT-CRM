@@ -637,6 +637,7 @@ function crm_workspace_save(array $workspace, array $user, int $baseRevision, bo
         $submittedSiteIds = array_fill_keys(array_column($sites, 'id'), true);
         $detachFile = $db->prepare('UPDATE crm_shared_files SET site_id=NULL WHERE site_id=?');
         foreach (array_keys($previousBriefs) as $siteId) if (!isset($submittedSiteIds[$siteId])) $detachFile->execute([$siteId]);
+        $notificationKeys = [];
         $previousActivityAuthors = $db->query('SELECT id, author_id FROM crm_communications')->fetchAll(PDO::FETCH_KEY_PAIR);
         $db->exec('DELETE FROM crm_communications');
         $db->exec('DELETE FROM crm_tasks');
@@ -758,10 +759,13 @@ function crm_workspace_save(array $workspace, array $user, int $baseRevision, bo
             $insertActivity->execute([$activityId, crm_text($row['siteId'] ?? '', 36) ?: null, crm_text($row['taskId'] ?? '', 36) ?: null, $type, $channel, $direction, $externalKey, crm_text($row['subject'] ?? '', 500), crm_required_text($row['text'] ?? '', 'текст записи', 20000), empty($row['read']) ? 0 : 1, !empty($row['ignored']) ? 1 : 0, json_encode($attachments, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), json_encode($recipients, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $delivery, crm_text($row['deliveryError'] ?? '', 1000), crm_sql_datetime($row['createdAt'] ?? '') ?? date('Y-m-d H:i:s'), $authorId, $author ?: null]);
             if (!$knownActivity && !$initialize && $type !== 'system' && $direction === 'internal') {
                 if (empty($row['taskId']) && !empty($row['siteId'])) {
-                    crm_push_notify_lead_activity((string)$row['siteId'], $activityId, 'Новая запись по заявке', crm_text($row['text'] ?? '', 300), $recipients, (int)$user['id']);
+                    $notificationKeys[] = 'lead-message:' . $activityId;
+                    $title = ($user['displayName'] ?? 'Сотрудник') . ' · Сообщение по заявке';
+                    crm_push_notify_lead_activity((string)$row['siteId'], $activityId, $title, (string)$row['text'], $recipients, (int)$user['id']);
                 } else foreach ($recipients as $recipientId) if ($recipientId !== (string)($user['employeeId'] ?? '')) {
                     crm_push_emit_for_employee($recipientId, 'message', 'Новый комментарий к задаче', crm_text($row['text'] ?? '', 300), '#task/' . $row['taskId'], 'activity:all:' . $activityId);
                 }
+                if (!empty($row['taskId'])) $notificationKeys[] = 'activity:all:' . $activityId;
                 if (!empty($row['taskId'])) crm_push_emit_all('message', 'Новая запись по задаче', crm_text($row['text'] ?? '', 300), '#task/' . $row['taskId'], 'activity:all:' . $activityId, (int)$user['id']);
             }
         }
@@ -770,7 +774,7 @@ function crm_workspace_save(array $workspace, array $user, int $baseRevision, bo
         $db->prepare("UPDATE crm_settings SET setting_value = '1' WHERE setting_key = 'workspace_initialized'")->execute();
         $db->commit();
         crm_audit((int)$user['id'], $initialize && !$initialized ? 'workspace.initialize' : 'workspace.save', 'workspace', (string)$nextRevision, ['clients' => count($clients), 'tasks' => count($tasks)]);
-        try { crm_push_dispatch(8); } catch (Throwable $error) { error_log('EFT CRM push dispatch failed: ' . $error->getMessage()); }
+        try { foreach ($notificationKeys as $key) crm_push_dispatch(50, $key); } catch (Throwable $error) { error_log('EFT CRM push dispatch failed: ' . $error->getMessage()); }
         return crm_public_workspace();
     } catch (Throwable $error) {
         if ($db->inTransaction()) $db->rollBack();

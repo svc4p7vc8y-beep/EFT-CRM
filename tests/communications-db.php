@@ -87,6 +87,46 @@ try {
     crm_avito_import_message($config,'test-chat',$message,[],$key);
     $db->prepare("UPDATE crm_communications SET occurred_at=DATE_SUB(NOW(),INTERVAL 1 DAY) WHERE external_key=?")->execute(['avito-'.$message['id']]);
     if (!$key || crm_push_deliver(50,$key,$simulate) || array_sum($calls)!==3) throw new RuntimeException('Stale queue replayed');
+    // The sender also subscribes to all events. The manager and the lead's
+    // chat member should both be notified, without duplicates or self-alerts.
+    $db->prepare('UPDATE crm_sites SET manager_employee_id=? WHERE id=?')->execute([$employees[2],$site]);
+    $thread=crm_uuid();
+    $db->prepare("INSERT INTO crm_chat_threads (id,thread_type,title,context_id) VALUES (?,'lead','House',?)")->execute([$thread,$lead]);
+    $db->prepare("INSERT INTO crm_chat_members (thread_id,user_id) VALUES (?,?)")->execute([$thread,$users[2]]);
+    $subscribe->execute([$users[2],hash('sha256','tablet'),'tablet']);
+    $author=['id'=>$users[1],'displayName'=>'Мария'];
+    $id=crm_uuid();
+    $insert=$db->prepare("INSERT INTO crm_communications (id,site_id,channel,direction,external_key,body,delivery_status,occurred_at,author_id,is_read) VALUES (?,?,'email','outgoing',?,?,?,NOW(),?,1)");
+    $insert->execute([$id,$site,$id,"  Добрый\nдень!  ".str_repeat('Дом ',80),'sent',$author['id']]);
+    if (crm_push_notify_site($site,$id)!==null) throw new RuntimeException('Imported outgoing message notified');
+    $key=crm_push_notify_site($site,$id,$author);
+    crm_push_notify_site($site,$id,$author);
+    $q=$db->prepare('SELECT user_id FROM crm_notifications WHERE event_key=? ORDER BY user_id');
+    $q->execute([$key]);
+    if (array_map('intval',$q->fetchAll(PDO::FETCH_COLUMN))!==[$users[0],$users[2]]) throw new RuntimeException('Outgoing recipients');
+    $previews=[];
+    $collect=static function($device,$payload) use (&$previews) {
+        $previews[$device['endpoint']]=json_decode($payload,true);
+        return 'sent';
+    };
+    if (crm_push_deliver(1,$key,$collect)!==3 || count($previews)!==3 || crm_push_deliver(1,$key,$collect)) throw new RuntimeException('Group delivery or duplicate');
+    $preview=$previews['tablet'];
+    if (!str_contains($preview['title'],'Мария · Почта') || !str_contains($preview['title'],'Photo client') ||
+        !str_starts_with($preview['body'],'Добрый день! Дом') || mb_strlen($preview['body'])!==200 || !str_ends_with($preview['body'],'…')) throw new RuntimeException('Outgoing preview');
+    $db->prepare("UPDATE crm_notifications SET body='Откройте заявку для ответа.' WHERE event_key=?")->execute([$key]);
+    $old=crm_push_list($users[2])['items'][0];
+    if ($old['body']!==$preview['body'] || !$old['popup']) throw new RuntimeException('Legacy preview');
+    $db->prepare("INSERT INTO crm_notification_preferences (user_id,message_enabled) VALUES (?,0)")->execute([$users[2]]);
+    $db->prepare('UPDATE crm_sites SET manager_employee_id=NULL WHERE id=?')->execute([$site]);
+    if (crm_push_list($users[2])['items'][0]['popup']) throw new RuntimeException('Muted popup');
+    $id=crm_uuid();
+    $insert->execute([$id,$site,$id,'Следующий ответ','sent',$author['id']]);
+    $key=crm_push_notify_site($site,$id,$author);
+    $q->execute([$key]);
+    if (count($q->fetchAll())!==2 || crm_push_deliver(1,$key,$collect)!==2) throw new RuntimeException('Lead chat member or muted device');
+    $id=crm_uuid();
+    $insert->execute([$id,$site,$id,'Ошибка отправки','error',$author['id']]);
+    if (crm_push_notify_site($site,$id,$author)!==null) throw new RuntimeException('Failed message notified');
     echo "Channel notifications, silent history, workspace save, read links and per-device retries passed\n";
 } catch (Throwable $failure) {
     echo '::error::Communications fixture: '.str_replace(["\r","\n"], ' ', $failure->getMessage())." at line ".$failure->getLine()."\n";

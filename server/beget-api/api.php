@@ -166,7 +166,7 @@ if ($action === 'connectors.telegram.webhook' && $method === 'POST') {
     $insert->execute([$eventId,$siteId,$key,mb_substr($text,0,20000),$metadata,date('Y-m-d H:i:s',(int)($message['date']??time()))]);
     if ($insert->rowCount()) {
         crm_db()->exec("UPDATE crm_settings SET setting_value=CAST(setting_value AS UNSIGNED)+1 WHERE setting_key='workspace_revision'");
-        try { crm_push_notify_site((string)$siteId, $eventId); crm_push_dispatch(2); } catch (Throwable $error) { error_log('EFT CRM Telegram push failed: ' . $error->getMessage()); }
+        try { $key = crm_push_notify_site((string)$siteId, $eventId); if ($key) crm_push_dispatch(50, $key); } catch (Throwable $error) { error_log('EFT CRM Telegram push failed: ' . $error->getMessage()); }
     }
     crm_json(['ok'=>true]);
 }
@@ -254,8 +254,8 @@ if ($action === 'connectors.max.webhook' && $method === 'POST') {
         crm_db()->exec("UPDATE crm_settings SET setting_value=CAST(setting_value AS UNSIGNED)+1 WHERE setting_key='workspace_revision'");
         crm_max_queue_alert('message');
         try {
-            crm_push_notify_site((string)($siteId ?: ''), $eventId);
-            crm_push_dispatch(50);
+            $key = crm_push_notify_site((string)($siteId ?: ''), $eventId);
+            if ($key) crm_push_dispatch(50, $key);
         } catch (Throwable $error) { error_log('EFT CRM MAX push failed: ' . $error->getMessage()); }
     }
     crm_json(['ok' => true]);
@@ -328,7 +328,7 @@ if ($action === 'files.upload' && $method === 'POST') {
     crm_audit((int)$user['id'], 'files.upload', 'shared_file', $id, ['siteId' => $siteId, 'name' => $name]);
     if ($siteId) try {
         crm_push_notify_lead_activity($siteId, $id, 'Новый файл по заявке', $name, [], (int)$user['id']);
-        crm_push_dispatch(4);
+        crm_push_dispatch(50, 'lead-message:' . $id);
     } catch (Throwable $error) { error_log('EFT CRM file notification failed: ' . $error->getMessage()); }
     crm_json(['ok' => true, 'id' => $id], 201);
 }
@@ -578,7 +578,7 @@ if ($action === 'tasks.comment' && $method === 'POST') {
         $db->commit();
     } catch (Throwable $error) { if ($db->inTransaction()) $db->rollBack(); throw $error; }
     crm_audit((int)$user['id'], 'task.comment', 'task', $taskId, ['messageId' => $id]);
-    try { crm_push_dispatch(10); } catch (Throwable $error) { error_log('EFT CRM task comment push failed: ' . $error->getMessage()); }
+    try { crm_push_dispatch(50, 'task-comment:' . $id); } catch (Throwable $error) { error_log('EFT CRM task comment push failed: ' . $error->getMessage()); }
     crm_json(['ok' => true, 'workspace' => crm_workspace_for_user($user)]);
 }
 
@@ -1375,6 +1375,7 @@ if ($action === 'communications.reply-unassigned' && $method === 'POST') {
     $insert->execute([$id, $siteId, $channel, $delivery['externalKey'] ?: $id, $subject, $text, json_encode($metadata, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $delivery['status'], $deliveryError, (int)$user['id'], $user['employeeId'] ?: null]);
     crm_db()->exec("UPDATE crm_settings SET setting_value=CAST(setting_value AS UNSIGNED)+1 WHERE setting_key='workspace_revision'");
     crm_audit((int)$user['id'], 'communication.reply_unassigned', 'communication', $id, ['replyTo' => $messageId, 'channel' => $channel, 'status' => $delivery['status']]);
+    crm_push_after_send((string)$siteId, $id, $user);
     crm_json(['ok' => true, 'messageId' => $id, 'deliveryStatus' => $delivery['status'], 'deliveryError' => $deliveryError, 'workspace' => crm_workspace_for_user($user)]);
 }
 
@@ -1610,6 +1611,7 @@ if ($action === 'communications.send' && $method === 'POST') {
     $statement->execute([$id,$siteId,$type,$channel,$direction,$delivery['externalKey'] ?: $id,$subject,$body,json_encode($metadata,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES),$delivery['status'],$deliveryError,date('Y-m-d H:i:s'),(int)$user['id'],$user['employeeId'] ?: null]);
     crm_db()->exec("UPDATE crm_settings SET setting_value=CAST(setting_value AS UNSIGNED)+1 WHERE setting_key='workspace_revision'");
     crm_audit((int)$user['id'],'communication.send','communication',$id,['channel'=>$channel,'files'=>count($items),'status'=>$delivery['status']]);
+    crm_push_after_send((string)$siteId, $id, $user);
     crm_json(['ok'=>true,'messageId'=>$id,'deliveryStatus'=>$delivery['status'],'deliveryError'=>$deliveryError,'workspace'=>crm_workspace_for_user($user)]);
 }
 

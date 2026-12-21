@@ -1,0 +1,30 @@
+.toast.message-alert {
+  width: min(440px, calc(100vw - 24px));
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border-radius: 14px;
+  align-items: flex-start;
+  z-index: 120;
+}
+.message-alert > svg { flex: none; margin-top: 6px; }
+.message-alert .message-alert-open {
+  min-width: 0;
+  flex: 1;
+  padding: 4px 0;
+  text-align: left;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  line-height: 1.4;
+  font-size: 14px;
+  cursor: pointer;
+}
+.message-alert-open strong, .message-alert-open span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.message-alert-open span { margin-top: 4px; -webkit-line-clamp: 3; }
+.toast.message-alert .icon-button { flex: none; width: 36px; height: 36px; }
