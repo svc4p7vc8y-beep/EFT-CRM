@@ -89,8 +89,16 @@ try {
     crm_avito_import_message($config,'test-chat',$message,[],$key);
     $db->prepare("UPDATE crm_communications SET occurred_at=DATE_SUB(NOW(),INTERVAL 1 DAY) WHERE external_key=?")->execute(['avito-'.$message['id']]);
     if (!$key || crm_push_deliver(50,$key,$simulate) || array_sum($calls)!==3) throw new RuntimeException('Stale queue replayed');
-    // The sender also subscribes to all events. The manager and the lead's
-    // chat member should both be notified, without duplicates or self-alerts.
+    // The author, a chat member and an unassigned viewer all have access.
+    // No outgoing alert for a muted account or one without client access.
+    foreach (['viewer','employee','viewer'] as $i=>$role) {
+        $db->prepare("INSERT INTO crm_users (username,display_name,password_hash,role,active) VALUES (?,?,'unused',?,?)")
+           ->execute(['reply-test-'.$i,'Reply '.$i,$role,$i===2?0:1]);
+        $users[]=(int)$db->lastInsertId();
+    }
+    foreach ([1=>'sender-phone',3=>'viewer-phone',4=>'no-access',5=>'inactive'] as $i=>$endpoint) {
+        $subscribe->execute([$users[$i],hash('sha256',$endpoint),$endpoint]);
+    }
     $db->prepare('UPDATE crm_sites SET manager_employee_id=? WHERE id=?')->execute([$employees[2],$site]);
     $thread=crm_uuid();
     $db->prepare("INSERT INTO crm_chat_threads (id,thread_type,title,context_id) VALUES (?,'lead','House',?)")->execute([$thread,$lead]);
@@ -105,13 +113,17 @@ try {
     crm_push_notify_site($site,$id,$author);
     $q=$db->prepare('SELECT user_id FROM crm_notifications WHERE event_key=? ORDER BY user_id');
     $q->execute([$key]);
-    if (array_map('intval',$q->fetchAll(PDO::FETCH_COLUMN))!==[$users[0],$users[2]]) throw new RuntimeException('Outgoing recipients');
+    $ids=array_map('intval',$q->fetchAll(PDO::FETCH_COLUMN));
+    if (array_values(array_intersect($users,$ids))!==array_slice($users,0,4)) throw new RuntimeException('Outgoing recipients');
+    // Simulate the open lead being auto-read before the first dispatch.
+    crm_push_read_lead($author['id'],$lead);
     $previews=[];
     $collect=static function($device,$payload) use (&$previews) {
         $previews[$device['endpoint']]=json_decode($payload,true);
         return 'sent';
     };
-    if (crm_push_deliver(1,$key,$collect)!==3 || count($previews)!==3 || crm_push_deliver(1,$key,$collect)) throw new RuntimeException('Group delivery or duplicate');
+    if (crm_push_deliver(1,$key,$collect)!==5 || count($previews)!==5 || crm_push_deliver(1,$key,$collect)) throw new RuntimeException('Group delivery or duplicate');
+    if (!isset($previews['sender-phone'],$previews['viewer-phone']) || $previews['sender-phone']['url']!=='#client/'.$lead.'?event='.$id) throw new RuntimeException('Author, viewer or deep link missing');
     $preview=$previews['tablet'];
     if (!str_contains($preview['title'],'Мария · Почта') || !str_contains($preview['title'],'Photo client') ||
         !str_starts_with($preview['body'],'Добрый день! Дом') || mb_strlen($preview['body'])!==200 || !str_ends_with($preview['body'],'…')) throw new RuntimeException('Outgoing preview');
@@ -125,7 +137,14 @@ try {
     $insert->execute([$id,$site,$id,'Следующий ответ','sent',$author['id']]);
     $key=crm_push_notify_site($site,$id,$author);
     $q->execute([$key]);
-    if (count($q->fetchAll())!==2 || crm_push_deliver(1,$key,$collect)!==2) throw new RuntimeException('Lead chat member or muted device');
+    $ids=array_map('intval',$q->fetchAll(PDO::FETCH_COLUMN));
+    if (array_values(array_intersect($users,$ids))!==[$users[0],$users[1],$users[3]]) throw new RuntimeException('Muted device');
+    $db->prepare("UPDATE crm_users SET role='employee' WHERE id=?")->execute([$users[3]]);
+    $previews=[];
+    if (crm_push_deliver(1,$key,$collect)!==3 || isset($previews['viewer-phone']) || isset($previews['tablet'])) throw new RuntimeException('Revoked access');
+    $db->prepare("UPDATE crm_users SET role='viewer' WHERE id=?")->execute([$users[3]]);
+    // Restore the original device set before the incoming-message checks.
+    $db->prepare('UPDATE crm_push_subscriptions SET active=0 WHERE user_id=?')->execute([$author['id']]);
     $id=crm_uuid();
     $insert->execute([$id,$site,$id,'Ошибка отправки','error',$author['id']]);
     if (crm_push_notify_site($site,$id,$author)!==null) throw new RuntimeException('Failed message notified');
@@ -148,7 +167,33 @@ try {
     if (crm_push_incoming_title('Авито',$data)!=='Авито · Александр · Дома под ключ') throw new RuntimeException('Unrelated measurements in title');
     $data['building_brief_json']=json_encode(['buildingType'=>'Баня','approxArea'=>'37.5']);
     if (crm_push_incoming_title('Авито',$data)!=='Авито · Александр · Баня 37,5 м²') throw new RuntimeException('Brief title');
-    echo "Channel notifications, silent history, workspace save, read links and per-device retries passed\n";
+    // An unassigned email stays restricted to users with inbox access.
+    $id=crm_uuid();
+    $insert->execute([$id,null,$id,'Письмо','sent',$users[0]]);
+    $key=crm_push_notify_site('',$id,['id'=>$users[0],'displayName'=>'Владелец']);
+    $q->execute([$key]);
+    $ids=array_map('intval',$q->fetchAll(PDO::FETCH_COLUMN));
+    if (array_values(array_intersect($users,$ids))!==[$users[0]]) throw new RuntimeException('Unassigned inbox visibility');
+    $previews=[];
+    if (crm_push_deliver(1,$key,$collect)!==2 || $previews['phone']['url']!=='#communications?message='.$id) throw new RuntimeException('Unassigned reply delivery');
+    // The only assigned employee is the sender. A regular, unassigned manager
+    // must still receive a new Avito reply without subscribing to all events.
+    $db->prepare("UPDATE crm_notification_preferences SET all_events_enabled=0 WHERE user_id=?")->execute([$users[1]]);
+    $db->prepare("UPDATE crm_push_subscriptions SET active=1 WHERE user_id=?")->execute([$users[1]]);
+    $id=crm_uuid();
+    $insert->execute([$id,$site,$id,'Стоимость рассчитали','sent',$users[0]]);
+    $db->prepare("UPDATE crm_communications SET channel='avito' WHERE id=?")->execute([$id]);
+    $key=crm_push_notify_site($site,$id,['id'=>$users[0],'displayName'=>'Владелец']);
+    $previews=[];
+    $retry=static function($device,$payload) use ($collect) {
+        $collect($device,$payload);
+        return $device['endpoint']==='phone' ? 'retry' : 'sent';
+    };
+    crm_push_read_lead($users[0],$lead);
+    if (crm_push_deliver(1,$key,$retry)!==3 || count($previews)!==4 || !isset($previews['phone'],$previews['desktop'],$previews['sender-phone'],$previews['viewer-phone'])) throw new RuntimeException('Only author assigned');
+    $db->prepare("UPDATE crm_notifications SET next_attempt_at=NOW() WHERE event_key=?")->execute([$key]);
+    if (crm_push_deliver(1,$key,$collect)) throw new RuntimeException('Read reply retried');
+    echo "Channel notifications, reply visibility, sender devices, silent history, read links and retries passed\n";
 } catch (Throwable $failure) {
     echo '::error::Communications fixture: '.str_replace(["\r","\n"], ' ', $failure->getMessage())." at line ".$failure->getLine()."\n";
     throw $failure;

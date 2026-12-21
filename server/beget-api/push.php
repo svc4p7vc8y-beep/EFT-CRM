@@ -111,7 +111,7 @@ function crm_push_details(string $title, string $targetPath, string $eventKey): 
         } elseif (preg_match('~^#task/([A-Za-z0-9_-]{1,36})$~', $path, $match)) {
             $query = crm_db()->prepare('SELECT t.title AS task_name, c.display_name AS client_name, s.name AS site_name FROM crm_tasks t LEFT JOIN crm_sites s ON s.id=t.site_id LEFT JOIN crm_clients c ON c.id=s.client_id WHERE t.id=?');
             $query->execute([$match[1]]); $row = $query->fetch();
-        } elseif ($path === '#communications' && preg_match('/^(?:message|max):([A-Za-z0-9_-]{1,36})$/', $eventKey, $match)) {
+        } elseif ($path === '#communications' && preg_match('/^(?:message|max|reply):([A-Za-z0-9_-]{1,36})$/', $eventKey, $match)) {
             $query = crm_db()->prepare('SELECT c.display_name AS client_name, s.name AS site_name, a.subject AS task_name FROM crm_communications a LEFT JOIN crm_sites s ON s.id=a.site_id LEFT JOIN crm_clients c ON c.id=s.client_id WHERE a.id=?');
             $query->execute([$match[1]]); $row = $query->fetch();
         } elseif (preg_match('~^#chat/([A-Za-z0-9_-]{1,36})$~', $path, $match)) {
@@ -176,6 +176,25 @@ function crm_push_after_send(string $siteId, string $id, array $author): void {
         $key = crm_push_notify_site($siteId, $id, $author);
         if ($key !== null) crm_push_dispatch(50, $key);
     } catch (Throwable $error) { error_log('EFT CRM outgoing notification failed: '.$error->getMessage()); }
+}
+
+// The same visibility rules as crm_workspace_for_user. A successful CRM reply
+// is visible to the sender as well as colleagues, regardless of lead assignment.
+function crm_push_can_see_reply(array $user, string $siteId, string $channel): bool {
+    return $siteId !== ''
+        ? crm_can($user, 'clients.view') || crm_can($user, 'clients.manage')
+        : crm_can_handle_unassigned($user, $channel);
+}
+
+function crm_push_reply_recipients(string $siteId, string $channel): array {
+    $users = crm_db()->query("SELECT u.id,u.role FROM crm_users u
+        LEFT JOIN crm_notification_preferences p ON p.user_id=u.id
+        WHERE u.active=1 AND (COALESCE(p.message_enabled,1)=1 OR p.all_events_enabled=1)");
+    $ids = [];
+    foreach ($users->fetchAll() as $user) {
+        if (crm_push_can_see_reply($user, $siteId, $channel)) $ids[] = (int)$user['id'];
+    }
+    return $ids;
 }
 
 function crm_push_notify_lead_activity(string $siteId, string $eventId, string $title, string $body, array $recipientIds = [], int $authorUserId = 0): void {
@@ -244,7 +263,23 @@ function crm_push_notify_site(string $siteId, string $eventId, ?array $author = 
     $label=CRM_PUSH_CHANNELS[$channel] ?? ['note'=>'Заметка','call'=>'Звонок'][$channel] ?? $channel;
     $title=$authorId ? ($author['displayName'] ?? 'Сотрудник').' · '.$label : crm_push_incoming_title($label, $event);
     $body=crm_push_preview((string)$event['body'], (string)$event['subject'], (string)$event['attachments_json']);
-    $target='#communications?message='.$eventId;$key='message:'.$eventId;
+    $target='#communications?message='.$eventId;
+    if ($event['direction'] === 'outgoing') {
+        // Only the authenticated send path above reaches this branch. Connector
+        // imports, internal notes and private chats retain their own audiences.
+        $key = 'reply:'.$eventId;
+        if ($siteId !== '') {
+            $lead = $db->prepare('SELECT id FROM crm_leads WHERE site_id=? ORDER BY created_at DESC LIMIT 1');
+            $lead->execute([$siteId]);
+            $leadId = $lead->fetchColumn();
+            if ($leadId) $target = '#client/'.rawurlencode((string)$leadId).'?event='.$eventId;
+        }
+        foreach (crm_push_reply_recipients($siteId, $channel) as $recipient) {
+            crm_push_emit($recipient, 'message', 'Ответ · '.$title, $body, $target, $key);
+        }
+        return $key;
+    }
+    $key='message:'.$eventId;
     if ($siteId!=='') {
         $db->prepare("UPDATE crm_client_visibility v JOIN crm_sites s ON s.client_id=v.client_id JOIN crm_communications c ON c.id=? SET v.hidden_at=NULL WHERE s.id=? AND c.direction='incoming' AND c.occurred_at>=v.hidden_at")->execute([$eventId,$siteId]);
         $q=$db->prepare('SELECT id FROM crm_leads WHERE site_id=? ORDER BY created_at DESC LIMIT 1');$q->execute([$siteId]);$lead=$q->fetchColumn();
@@ -295,8 +330,11 @@ function crm_push_dispatch(int $limit = 12, ?string $eventKey = null): int {
     });
 }
 
-function crm_push_pending_filter(): string {
-    return "push_sent_at IS NULL AND read_at IS NULL
+function crm_push_pending_filter(bool $immediateReply = false): string {
+    // An open lead auto-marks new notifications as read. Finish the initial
+    // fan-out for that specific reply only, never bypass read state on retries.
+    $readFilter = $immediateReply ? '(read_at IS NULL OR push_attempts=0)' : 'read_at IS NULL';
+    return "push_sent_at IS NULL AND $readFilter
             AND (kind <> 'message' OR created_at > DATE_SUB(NOW(), INTERVAL ".CRM_MESSAGE_LIFETIME." SECOND)
                  OR (target_path NOT LIKE '#client/%' AND target_path NOT LIKE '#communications%'))";
 }
@@ -304,11 +342,12 @@ function crm_push_pending_filter(): string {
 function crm_push_deliver(int $limit, ?string $eventKey, callable $send): int {
     $db = crm_db();
     $claimed = [];
+    $immediateReply = str_starts_with($eventKey ?? '', 'reply:');
     $db->beginTransaction();
     try {
         $sql = "SELECT id, user_id, kind, title, body, target_path, event_key, push_attempts, push_pending_devices,
                        created_at, TIMESTAMPDIFF(SECOND,created_at,NOW()) AS age_seconds
-                FROM crm_notifications WHERE ".crm_push_pending_filter()."
+                FROM crm_notifications WHERE ".crm_push_pending_filter($immediateReply)."
                 AND push_attempts < 3 AND next_attempt_at <= NOW()";
         if ($eventKey !== null) $sql .= ' AND event_key=?';
         // A specific message goes to its entire audience. Keep cron batches bounded.
@@ -322,9 +361,10 @@ function crm_push_deliver(int $limit, ?string $eventKey, callable $send): int {
     } catch (Throwable $error) { if ($db->inTransaction()) $db->rollBack(); throw $error; }
     if (!$claimed) return 0;
     $subscriptions = $db->prepare('SELECT id, endpoint, p256dh, auth_key FROM crm_push_subscriptions WHERE user_id=? AND active=1 AND created_at<=? ORDER BY updated_at DESC, id DESC');
-    $source = $db->prepare('SELECT occurred_at, direction, is_ignored, is_read, author_id, delivery_status FROM crm_communications WHERE id=?');
+    $source = $db->prepare('SELECT occurred_at, direction, is_ignored, is_read, author_id, delivery_status, site_id, channel FROM crm_communications WHERE id=?');
+    $recipient = $db->prepare('SELECT id,role FROM crm_users WHERE id=? AND active=1');
     $pending = $db->prepare('UPDATE crm_notifications SET push_pending_devices=? WHERE id=?');
-    $unread = $db->prepare('SELECT 1 FROM crm_notifications WHERE id=? AND read_at IS NULL AND push_sent_at IS NULL');
+    $unread = $db->prepare('SELECT 1 FROM crm_notifications WHERE id=? AND (read_at IS NULL OR ?) AND push_sent_at IS NULL');
     $deactivate = $db->prepare('UPDATE crm_push_subscriptions SET active=0 WHERE id=?');
     $complete = $db->prepare('UPDATE crm_notifications SET push_sent_at=NOW(), push_pending_devices=NULL WHERE id=?');
     $sent = 0;
@@ -332,10 +372,18 @@ function crm_push_deliver(int $limit, ?string $eventKey, callable $send): int {
         $prefs = crm_push_preferences((int)$row['user_id']);
         if (!$prefs[$row['kind']] && !$prefs['allEvents']) { $complete->execute([(int)$row['id']]); continue; }
         $ttl = $row['kind'] === 'message' ? 86400 : 3600;
-        if (preg_match('/^(?:lead-message|message|max):(.+)$/D', $row['event_key'], $match)) {
+        if (preg_match('/^(?:lead-message|message|max|reply):(.+)$/D', $row['event_key'], $match)) {
             $ttl = CRM_MESSAGE_LIFETIME - max(0,(int)$row['age_seconds']);
             $source->execute([$match[1]]);
             $event = $source->fetch();
+            if (str_starts_with($row['event_key'], 'reply:')) {
+                // A user could lose access, or the message could be removed or
+                // reassigned between an initial attempt and a provider retry.
+                $recipient->execute([$row['user_id']]);
+                $user = $recipient->fetch();
+                if (!$event || !$user || $event['direction'] !== 'outgoing' ||
+                    !crm_push_can_see_reply($user, (string)$event['site_id'], $event['channel'])) $ttl = 0;
+            }
             if ($event && $event['direction'] !== 'internal') {
                 $incoming = $event['direction'] === 'incoming' && !$event['is_read'];
                 $ttl = !$event['is_ignored'] && ($incoming || crm_push_sent_message($event))
@@ -356,7 +404,7 @@ function crm_push_deliver(int $limit, ?string $eventKey, callable $send): int {
         $pending->execute([json_encode($remaining), $row['id']]);
         $expires = time()+$ttl;
         foreach ($devices as $device) {
-            $unread->execute([$row['id']]);
+            $unread->execute([$row['id'], (int)($immediateReply && (int)$row['push_attempts'] === 0)]);
             $ttl = $expires-time();
             if (!$unread->fetchColumn() || $ttl <= 0) break;
             try {
@@ -375,7 +423,7 @@ function crm_push_deliver(int $limit, ?string $eventKey, callable $send): int {
 
 function crm_push_display_body(array $row): string {
     if (!preg_match('/^Откройте заявку для ответа[.!]?$/u', trim($row['body'])) ||
-        !preg_match('/^lead-message:([a-zA-Z0-9_-]{1,36})$/D', $row['event_key'], $event) ||
+        !preg_match('/^(?:lead-message|reply):([a-zA-Z0-9_-]{1,36})$/D', $row['event_key'], $event) ||
         !preg_match('~^#client/([a-zA-Z0-9_-]{1,36})(?:\?|$)~', $row['target_path'], $lead)) return $row['body'];
     // Read through old templates only for the original lead. Never re-enqueue them.
     $q = crm_db()->prepare('SELECT c.body,c.subject,c.attachments_json FROM crm_communications c JOIN crm_leads l ON l.site_id=c.site_id WHERE c.id=? AND l.id=? AND c.is_ignored=0');
