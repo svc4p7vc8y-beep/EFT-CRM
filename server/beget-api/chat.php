@@ -261,7 +261,7 @@ function crm_chat_handle(string $action, string $method): void {
         $latest = (int)$statement->fetchColumn();
         if (!$latest) crm_json(['ok' => false, 'code' => 'not_found', 'message' => 'Сообщение не найдено.'], 404);
         $db->prepare('INSERT INTO crm_chat_members (thread_id, user_id, last_delivered_id, last_read_id) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE last_delivered_id=GREATEST(last_delivered_id, VALUES(last_delivered_id)), last_read_id=GREATEST(last_read_id, VALUES(last_read_id))')->execute([$threadId, $userId, $latest, $latest]);
-        $db->prepare('UPDATE crm_notifications SET read_at=COALESCE(read_at,NOW()) WHERE user_id=? AND target_path=? AND read_at IS NULL')->execute([$userId, '#chat/' . $threadId]);
+        $db->prepare("UPDATE crm_notifications SET read_at=NOW() WHERE user_id=? AND SUBSTRING_INDEX(target_path,'?',1)=? AND read_at IS NULL AND (target_path NOT LIKE '%?message=%' OR CAST(SUBSTRING_INDEX(target_path,'?message=',-1) AS UNSIGNED)<=?)")->execute([$userId, '#chat/' . $threadId, $latest]);
         crm_json(['ok' => true, 'lastReadId' => $latest]);
     }
     crm_json(['ok' => false, 'code' => 'not_found', 'message' => 'Действие чата не найдено.'], 404);

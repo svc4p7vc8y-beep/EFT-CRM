@@ -489,6 +489,7 @@ CREATE TABLE IF NOT EXISTS crm_notifications (
   read_at DATETIME NULL,
   push_sent_at DATETIME NULL,
   push_attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  push_pending_devices JSON NULL,
   next_attempt_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY uq_crm_notification_event (user_id, event_key),

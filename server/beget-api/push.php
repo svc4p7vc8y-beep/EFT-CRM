@@ -138,10 +138,27 @@ function crm_push_notify_lead_activity(string $siteId, string $eventId, string $
     foreach ($all->fetchAll() as $recipient) if ((int)$recipient['id'] !== $authorUserId && (crm_can($recipient, 'clients.view') || crm_can($recipient, 'clients.manage'))) crm_push_emit((int)$recipient['id'], 'message', $title, $body, $target, $eventKey);
 }
 
-function crm_push_notify_site(string $siteId, string $eventId): void {
+// Allow two scheduled 15-minute polls to recover a missed webhook. The
+// provider's message date (not the time the archive was imported) controls TTL.
+const CRM_MESSAGE_LIFETIME = 1800;
+
+function crm_push_message_ttl(string $occurredAt): int {
+    $stamp = strtotime($occurredAt);
+    if (!$stamp || $stamp > time()+300) return 0;
+    return max(0, CRM_MESSAGE_LIFETIME - max(0, time()-$stamp));
+}
+
+function crm_push_read_lead(int $userId, string $leadId): void {
+    $statement = crm_db()->prepare("UPDATE crm_notifications SET read_at=NOW()
+        WHERE user_id=? AND kind='message' AND read_at IS NULL AND SUBSTRING_INDEX(target_path,'?',1)=?");
+    $statement->execute([$userId, '#client/' . rawurlencode($leadId)]);
+}
+
+function crm_push_notify_site(string $siteId, string $eventId): ?string {
     $db=crm_db();
-    $q=$db->prepare('SELECT channel,direction,is_ignored,body,subject,attachments_json FROM crm_communications WHERE id=?');$q->execute([$eventId]);$event=$q->fetch();
-    if (!$event || $event['direction']!=='incoming' || $event['is_ignored']) return;
+    $q=$db->prepare('SELECT channel,direction,is_ignored,body,subject,occurred_at FROM crm_communications WHERE id=?');$q->execute([$eventId]);$event=$q->fetch();
+    if (!$event || $event['direction']!=='incoming' || $event['is_ignored']) return null;
+    if (!crm_push_message_ttl($event['occurred_at'])) return null;
     $siteId=crm_resolve_site($siteId);
     $channel=(string)$event['channel'];
     $label=['email'=>'Почта','telegram'=>'Telegram','max'=>'MAX','avito'=>'Авито','whatsapp'=>'WhatsApp'][$channel] ?? $channel;
@@ -169,6 +186,7 @@ function crm_push_notify_site(string $siteId, string $eventId): void {
         $config=crm_integration_config('max');$ids=array_map('intval',(array)($config['notification_user_ids'] ?? []));
         foreach ($db->query('SELECT id,role FROM crm_users WHERE active=1')->fetchAll() as $user) if (in_array((int)$user['id'],$ids,true) && crm_can($user,'clients.manage')) crm_push_emit((int)$user['id'],'message',$title,$body,$target,$key);
     }
+    return $key;
 }
 
 function crm_push_due_reminders(): int {
@@ -185,11 +203,32 @@ function crm_push_dispatch(int $limit = 12, ?string $eventKey = null): int {
     crm_schema_ensure_v30();
     try { crm_push_library(); $keys = crm_push_keys(); }
     catch (Throwable $error) { error_log('EFT CRM push setup failed: ' . $error->getMessage()); return 0; }
+    $webPush = new \Minishlink\WebPush\WebPush(['VAPID' => [
+        'subject' => 'mailto:sale@eftsip.ru', 'publicKey' => $keys['public_key'], 'privateKey' => $keys['private_key'],
+    ]], ['TTL' => 3600, 'urgency' => 'normal']);
+    return crm_push_deliver($limit, $eventKey, static function(array $device, string $payload, array $options) use ($webPush): string {
+        $subscription = \Minishlink\WebPush\Subscription::create(['endpoint' => $device['endpoint'], 'keys' => ['p256dh' => $device['p256dh'], 'auth' => $device['auth_key']]]);
+        $report = $webPush->sendOneNotification($subscription, $payload, $options);
+        if ($report->isSubscriptionExpired()) return 'expired';
+        return $report->isSuccess() ? 'sent' : 'retry';
+    });
+}
+
+function crm_push_pending_filter(): string {
+    return "push_sent_at IS NULL AND read_at IS NULL
+            AND (kind <> 'message' OR created_at > DATE_SUB(NOW(), INTERVAL ".CRM_MESSAGE_LIFETIME." SECOND)
+                 OR (target_path NOT LIKE '#client/%' AND target_path NOT LIKE '#communications%'))";
+}
+
+function crm_push_deliver(int $limit, ?string $eventKey, callable $send): int {
     $db = crm_db();
     $claimed = [];
     $db->beginTransaction();
     try {
-        $sql = 'SELECT id, user_id, kind, title, body, target_path FROM crm_notifications WHERE push_sent_at IS NULL AND push_attempts < 3 AND next_attempt_at <= NOW()';
+        $sql = "SELECT id, user_id, kind, title, body, target_path, event_key, push_attempts, push_pending_devices,
+                       created_at, TIMESTAMPDIFF(SECOND,created_at,NOW()) AS age_seconds
+                FROM crm_notifications WHERE ".crm_push_pending_filter()."
+                AND push_attempts < 3 AND next_attempt_at <= NOW()";
         if ($eventKey !== null) $sql .= ' AND event_key=?';
         $sql .= ' ORDER BY id LIMIT ' . max(1, min(50, $limit)) . ' FOR UPDATE';
         $query = $db->prepare($sql);
@@ -200,31 +239,53 @@ function crm_push_dispatch(int $limit = 12, ?string $eventKey = null): int {
         $db->commit();
     } catch (Throwable $error) { if ($db->inTransaction()) $db->rollBack(); throw $error; }
     if (!$claimed) return 0;
-    $webPush = new \Minishlink\WebPush\WebPush(['VAPID' => [
-        'subject' => 'mailto:sale@eftsip.ru', 'publicKey' => $keys['public_key'], 'privateKey' => $keys['private_key'],
-    ]], ['TTL' => 3600, 'urgency' => 'normal']);
-    $subscriptions = $db->prepare('SELECT id, endpoint, p256dh, auth_key FROM crm_push_subscriptions WHERE user_id=? AND active=1 ORDER BY updated_at DESC, id DESC LIMIT 20');
+    $subscriptions = $db->prepare('SELECT id, endpoint, p256dh, auth_key FROM crm_push_subscriptions WHERE user_id=? AND active=1 AND created_at<=? ORDER BY updated_at DESC, id DESC LIMIT 20');
+    $source = $db->prepare('SELECT occurred_at, direction, is_ignored, is_read FROM crm_communications WHERE id=?');
+    $pending = $db->prepare('UPDATE crm_notifications SET push_pending_devices=? WHERE id=?');
+    $unread = $db->prepare('SELECT 1 FROM crm_notifications WHERE id=? AND read_at IS NULL AND push_sent_at IS NULL');
     $deactivate = $db->prepare('UPDATE crm_push_subscriptions SET active=0 WHERE id=?');
-    $complete = $db->prepare('UPDATE crm_notifications SET push_sent_at=NOW() WHERE id=?');
+    $complete = $db->prepare('UPDATE crm_notifications SET push_sent_at=NOW(), push_pending_devices=NULL WHERE id=?');
     $sent = 0;
     foreach ($claimed as $row) {
         $prefs = crm_push_preferences((int)$row['user_id']);
         if (!$prefs[$row['kind']] && !$prefs['allEvents']) { $complete->execute([(int)$row['id']]); continue; }
-        $subscriptions->execute([(int)$row['user_id']]);
+        $ttl = $row['kind'] === 'message' ? 86400 : 3600;
+        if (preg_match('/^(?:lead-message|message|max):(.+)$/D', $row['event_key'], $match)) {
+            $ttl = CRM_MESSAGE_LIFETIME - max(0,(int)$row['age_seconds']);
+            $source->execute([$match[1]]);
+            $event = $source->fetch();
+            if ($event && $event['direction'] !== 'internal') {
+                $ttl = $event['direction'] === 'incoming' && !$event['is_ignored'] && !$event['is_read']
+                    ? min($ttl, crm_push_message_ttl($event['occurred_at'])) : 0;
+            }
+        }
+        if ($ttl <= 0) { $complete->execute([$row['id']]); continue; }
+        $subscriptions->execute([(int)$row['user_id'], $row['created_at']]);
         $devices = $subscriptions->fetchAll();
+        if ($row['push_attempts'] > 0 && ($row['push_pending_devices'] !== null || $row['kind'] === 'message')) {
+            // Legacy attempts have no device receipts. Never rebroadcast them.
+            $retryIds = json_decode($row['push_pending_devices'] ?? '[]', true) ?: [];
+            $devices = array_filter($devices, static fn($device) => in_array((int)$device['id'], $retryIds, true));
+        }
         if (!$devices) { $complete->execute([(int)$row['id']]); continue; }
         $payload = json_encode(['title' => $row['title'], 'body' => $row['body'], 'url' => $row['target_path'], 'tag' => 'eft-' . $row['id']], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        $failed = false;
+        $remaining = array_map('intval', array_column($devices,'id'));
+        $pending->execute([json_encode($remaining), $row['id']]);
+        $expires = time()+$ttl;
         foreach ($devices as $device) {
+            $unread->execute([$row['id']]);
+            $ttl = $expires-time();
+            if (!$unread->fetchColumn() || $ttl <= 0) break;
             try {
-                $subscription = \Minishlink\WebPush\Subscription::create(['endpoint' => $device['endpoint'], 'keys' => ['p256dh' => $device['p256dh'], 'auth' => $device['auth_key']]]);
-                $report = $webPush->sendOneNotification($subscription, $payload, ['TTL' => $row['kind'] === 'message' ? 86400 : 3600, 'urgency' => $row['kind'] === 'message' ? 'high' : 'normal']);
-                if ($report->isSubscriptionExpired()) $deactivate->execute([(int)$device['id']]);
-                elseif (!$report->isSuccess()) $failed = true;
-                else $sent++;
-            } catch (Throwable $error) { $failed = true; error_log('EFT CRM push delivery failed: ' . $error->getMessage()); }
+                $result = $send($device, $payload, ['TTL'=>$ttl, 'urgency'=>$row['kind']==='message'?'high':'normal']);
+                if ($result === 'expired') $deactivate->execute([(int)$device['id']]);
+                elseif ($result === 'sent') $sent++;
+                else continue;
+            } catch (Throwable $error) { error_log('EFT CRM push delivery failed: ' . $error->getMessage()); continue; }
+            $remaining = array_values(array_diff($remaining, [(int)$device['id']]));
+            $pending->execute([json_encode($remaining), $row['id']]);
         }
-        if (!$failed) $complete->execute([(int)$row['id']]);
+        if (!$remaining) $complete->execute([(int)$row['id']]);
     }
     return $sent;
 }

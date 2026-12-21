@@ -201,7 +201,8 @@ function crm_mail_sync(array $config): array {
             $content = trim($plain !== '' ? $plain : html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
             $content = mb_substr($content !== '' ? $content : '[Письмо без текста]', 0, 20000);
             $subject = mb_substr(crm_mail_decode_header((string)($mail->subject ?? '')), 0, 500);
-            $date = date('Y-m-d H:i:s', strtotime((string)($mail->date ?? 'now')) ?: time());
+            $received = strtotime((string)($mail->date ?? '')) ?: (int)($mail->udate ?? 0);
+            $date = date('Y-m-d H:i:s', $received ?: time());
             $rule=crm_mail_rule($address,$subject,$rules);
             $ignored=($rule['operation']??'')==='ignore';
             if (($rule['operation']??'')==='assign' && (string)($rule['siteId']??'')!=='') {
@@ -216,7 +217,7 @@ function crm_mail_sync(array $config): array {
             if ($insert->rowCount() === 1) {
                 $imported++;
                 if ($siteId === null) $unassigned++;
-                if (!$ignored) crm_push_notify_site((string)($siteId ?? ''), $eventId);
+                if (!$ignored && $received && empty($mail->seen)) crm_push_notify_site((string)($siteId ?? ''), $eventId);
             }
         }
         $scanned = count($uids);

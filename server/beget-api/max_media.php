@@ -159,7 +159,7 @@ function crm_max_sync_files(array $config): array {
                 $entries[]=['kind'=>'max_chat','id'=>(string)$chatId];$entries[]=['kind'=>'sender','name'=>$sender];
                 $id=crm_uuid();$time=(int)floor((float)($message['timestamp'] ?? 0)/1000);if($time<946684800||$time>time()+86400)$time=time();
                 $db->prepare("INSERT IGNORE INTO crm_communications (id,site_id,activity_type,channel,direction,external_key,body,is_read,attachments_json,delivery_status,occurred_at) VALUES (?,?,'message','max','incoming',?,?,0,?,'delivered',?)")->execute([$id,$target,$mid,crm_text($body['text'] ?? 'Файл из MAX',20000),json_encode($entries,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES),date('Y-m-d H:i:s',$time)]);
-                if($db->query('SELECT ROW_COUNT()')->fetchColumn())crm_push_notify_site($target,$id);
+                // This is a historical attachment recovery, not a live webhook.
             }
         }
     }

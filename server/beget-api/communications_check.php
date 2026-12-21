@@ -76,8 +76,8 @@ foreach (['mail','telegram','max','avito'] as $channel) {
 }
 $report['whatsapp']=['configured'=>false,'note'=>'No WhatsApp Business API connector configured'];
 $report['push']=['activeDevices'=>(int)crm_db()->query('SELECT COUNT(*) FROM crm_push_subscriptions WHERE active=1')->fetchColumn(),
-    'pending'=>(int)crm_db()->query('SELECT COUNT(*) FROM crm_notifications WHERE push_sent_at IS NULL AND push_attempts<3')->fetchColumn(),
-    'failed'=>(int)crm_db()->query('SELECT COUNT(*) FROM crm_notifications WHERE push_sent_at IS NULL AND push_attempts>=3')->fetchColumn()];
+    'pending'=>(int)crm_db()->query('SELECT COUNT(*) FROM crm_notifications WHERE '.crm_push_pending_filter().' AND push_attempts<3')->fetchColumn(),
+    'failed'=>(int)crm_db()->query('SELECT COUNT(*) FROM crm_notifications WHERE '.crm_push_pending_filter().' AND push_attempts>=3')->fetchColumn()];
 echo json_encode($report,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES|JSON_PRETTY_PRINT)."\n";
 
 foreach ($report as $name=>$check) echo '::notice::CRM '.$name.': '.json_encode($check,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES)."\n";

@@ -147,7 +147,8 @@ function crm_avito_media(array $content): array {
     return $result;
 }
 
-function crm_avito_import_message(array $config, string $chatId, array $message, array $metadata = []): bool {
+function crm_avito_import_message(array $config, string $chatId, array $message, array $metadata = [], ?string &$notificationKey = null): bool {
+    $notificationKey = null;
     $id = (string)($message['id'] ?? '');
     if ($id === '' || strlen($id) > 200 || !preg_match('/^[A-Za-z0-9_~-]+$/D',$id)) return false;
     $sentQuery=crm_db()->prepare("SELECT id FROM crm_communications WHERE channel='avito' AND direction='outgoing' AND JSON_CONTAINS(attachments_json,JSON_OBJECT('kind','avito_sent','id',?)) LIMIT 1");
@@ -160,7 +161,8 @@ function crm_avito_import_message(array $config, string $chatId, array $message,
     $mappedSite=crm_resolve_site($mappedSite);
     crm_avito_refresh_contact($mappedSite,$metadata,$chatId);
     if ($existing && array_filter($oldEntries,static fn($entry)=>($entry['kind'] ?? '')==='avito_media')) return false;
-    $direction = ($message['direction'] ?? 'in') === 'out' ? 'outgoing' : 'incoming';
+    $own = isset($message['author_id'], $config['account_id']) && (string)$message['author_id'] === (string)$config['account_id'];
+    $direction = $own || ($message['direction'] ?? 'in') === 'out' ? 'outgoing' : 'incoming';
     $content = is_array($message['content'] ?? null) ? $message['content'] : [];
     $kind = (string)($message['type'] ?? 'text');
     $body = trim((string)($content['text'] ?? $content['link']['text'] ?? $content['item']['title'] ?? ''));
@@ -184,14 +186,17 @@ function crm_avito_import_message(array $config, string $chatId, array $message,
     $siteId = $mappedSite;
     $site = null;
     if ($siteId !== '') { $check=crm_db()->prepare('SELECT id FROM crm_sites WHERE id=?'); $check->execute([$siteId]); $site=$check->fetchColumn() ?: null; }
-    $created = (int)($message['created'] ?? time());
-    if ($created < 946684800 || $created > time()+86400) $created=time();
+    $created = (int)($message['created'] ?? 0);
+    if ($created >= 1000000000000) $created = intdiv($created, 1000);
+    $dated = $created >= 946684800 && $created <= time()+300;
+    if (!$dated) $created=time(); // Storage fallback only, never evidence of a new message.
+    $read = $direction === 'outgoing' || !empty($message['isRead']) || !empty($message['is_read']);
     $externalKey = 'avito-'.$id;
     $statement = crm_db()->prepare("INSERT IGNORE INTO crm_communications (id,site_id,task_id,activity_type,channel,direction,external_key,subject,body,is_read,attachments_json,delivery_status,delivery_error,occurred_at,author_id,author_employee_id) VALUES (?,?,NULL,'message','avito',?,?,?, ?,?,?,?,'',?,NULL,NULL)");
     $eventId = crm_uuid();
-    $statement->execute([$eventId,$site,$direction,$externalKey,crm_text($metadata['adTitle'] ?? '',200),$body,$direction==='outgoing'?1:0,json_encode($attachments,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES),'delivered',date('Y-m-d H:i:s',$created)]);
-    if ($statement->rowCount() && $direction === 'incoming') {
-        try { crm_push_notify_site((string)($site ?: ''),$eventId); } catch (Throwable $error) { error_log('EFT CRM Avito push failed: '.$error->getMessage()); }
+    $statement->execute([$eventId,$site,$direction,$externalKey,crm_text($metadata['adTitle'] ?? '',200),$body,(int)$read,json_encode($attachments,JSON_UNESCAPED_UNICODE|JSON_UNESCAPED_SLASHES),'delivered',date('Y-m-d H:i:s',$created)]);
+    if ($statement->rowCount() && !$read && $dated && !in_array($kind,['system','deleted'],true)) {
+        try { $notificationKey = crm_push_notify_site((string)($site ?: ''),$eventId); } catch (Throwable $error) { error_log('EFT CRM Avito push failed: '.$error->getMessage()); }
     }
     return $statement->rowCount() > 0;
 }

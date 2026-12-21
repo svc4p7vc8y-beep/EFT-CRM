@@ -90,12 +90,14 @@ if ($action === 'connectors.avito.webhook' && $method === 'POST') {
         $siteId=(string)($config['chat_site_ids'][$chatId] ?? '') ?: crm_external_conversation_site('avito',$chatId,(string)($meta['sender'] ?? 'Клиент Авито'),(string)($meta['adTitle'] ?? ''));
         if(crm_avito_refresh_contact($siteId,$meta,$chatId)) crm_db()->exec("UPDATE crm_settings SET setting_value=CAST(setting_value AS UNSIGNED)+1 WHERE setting_key='workspace_revision'");
 
-        $inserted=crm_avito_import_message($config,$chatId,$message,$meta);
+        $inserted=crm_avito_import_message($config,$chatId,$message,$meta,$notificationKey);
         crm_avito_record_sync('webhook',$config);
         if ($inserted) {
             crm_avito_greet_new_chat($config,$chatId,$message,$meta);
             crm_db()->exec("UPDATE crm_settings SET setting_value=CAST(setting_value AS UNSIGNED)+1 WHERE setting_key='workspace_revision'");
-            try { crm_push_dispatch(2); } catch (Throwable $error) { error_log('EFT CRM Avito notification failed'); }
+            if ($notificationKey !== null) {
+                try { crm_push_dispatch(50, $notificationKey); } catch (Throwable $error) { error_log('EFT CRM Avito notification failed'); }
+            }
         }
     } catch (Throwable $error) { crm_avito_record_sync('webhook',$config,null); error_log('EFT CRM Avito webhook failed: '.$error->getMessage()); crm_json(['ok'=>false],503); }
     crm_json(['ok'=>true]);
@@ -466,15 +468,15 @@ if ($action === 'notifications.read-lead' && $method === 'POST') {
     crm_require_origin(); $user = crm_user(); crm_csrf(); crm_schema_ensure_v30(); $input = crm_input(2048);
     $leadId = (string)($input['leadId'] ?? '');
     if (!preg_match('/^[A-Za-z0-9_-]{1,36}$/', $leadId)) crm_json(['ok' => false, 'message' => 'Заявка не найдена.'], 422);
-    $statement = crm_db()->prepare("UPDATE crm_notifications SET read_at=COALESCE(read_at,NOW()) WHERE user_id=? AND kind='message' AND target_path=? AND read_at IS NULL");
-    $statement->execute([(int)$user['id'], '#client/' . rawurlencode($leadId)]);
+    crm_push_read_lead((int)$user['id'], $leadId);
     crm_json(array_merge(['ok' => true], crm_push_list((int)$user['id'])));
 }
 
 if ($action === 'notifications.test' && $method === 'POST') {
     crm_require_origin(); $user = crm_user(); crm_csrf(); crm_schema_ensure_v30();
-    crm_push_emit((int)$user['id'], 'task', 'Проверка уведомлений ЭФТ', 'Если вы видите это сообщение, уведомления работают.', '#tasks', 'test:' . bin2hex(random_bytes(12)));
-    $sent = crm_push_dispatch(2);
+    $testKey = 'test:' . bin2hex(random_bytes(12));
+    crm_push_emit((int)$user['id'], 'task', 'Проверка уведомлений ЭФТ', 'Если вы видите это сообщение, уведомления работают.', '#tasks', $testKey);
+    $sent = crm_push_dispatch(2, $testKey);
     crm_json(array_merge(['ok' => true, 'sent' => $sent], crm_push_list((int)$user['id'])));
 }
 

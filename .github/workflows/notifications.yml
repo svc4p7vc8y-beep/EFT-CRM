@@ -1,7 +1,10 @@
 name: Sync EFT CRM mail and notifications
 
 on:
-  push:
+  # Run after deployment, never against the previous sender during a release.
+  workflow_run:
+    workflows: ['Deploy EFT CRM to Beget']
+    types: [completed]
     branches: [main]
   schedule:
     - cron: '*/15 * * * *'
@@ -16,6 +19,7 @@ concurrency:
 
 jobs:
   sync-and-remind:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

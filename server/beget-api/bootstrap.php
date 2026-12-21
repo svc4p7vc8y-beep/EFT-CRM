@@ -304,6 +304,9 @@ function crm_schema_ensure_v30(): void {
         'crm_chat_members' => [
             'last_delivered_id' => 'BIGINT UNSIGNED NOT NULL DEFAULT 0 AFTER user_id',
         ],
+        'crm_notifications' => [
+            'push_pending_devices' => 'JSON NULL',
+        ],
         'crm_notification_preferences' => [
             'all_lead_messages_enabled' => 'TINYINT(1) NOT NULL DEFAULT 0 AFTER message_enabled',
             'all_events_enabled' => 'TINYINT(1) NOT NULL DEFAULT 0 AFTER all_lead_messages_enabled',
@@ -747,11 +750,16 @@ function crm_workspace_save(array $workspace, array $user, int $baseRevision, bo
             $recipients = array_values(array_unique(array_filter(array_map(static fn($id) => crm_text($id, 36), is_array($row['recipientIds'] ?? null) ? $row['recipientIds'] : []))));
             if (count($recipients) > 50 || array_filter($recipients, static fn($id) => !isset($employeeIds[$id]))) crm_json(['ok' => false, 'code' => 'validation_failed', 'message' => 'Получатель сообщения не найден.'], 422);
             $delivery = in_array($row['deliveryStatus'] ?? '', ['internal','saved','queued','sent','delivered','error'], true) ? $row['deliveryStatus'] : ($direction === 'internal' ? 'internal' : 'saved');
-            $insertActivity->execute([$activityId, crm_text($row['siteId'] ?? '', 36) ?: null, crm_text($row['taskId'] ?? '', 36) ?: null, $type, $channel, $direction, $externalKey, crm_text($row['subject'] ?? '', 500), crm_required_text($row['text'] ?? '', 'текст записи', 20000), empty($row['read']) ? 0 : 1, !empty($row['ignored']) ? 1 : 0, json_encode($attachments, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), json_encode($recipients, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $delivery, crm_text($row['deliveryError'] ?? '', 1000), crm_sql_datetime($row['createdAt'] ?? '') ?? date('Y-m-d H:i:s'), ($previousActivityAuthors[$activityId] ?? 0) ?: (int)$user['id'], $author ?: null]);
-            if (!isset($previousActivityAuthors[$activityId]) && !$initialize && $type !== 'system') {
+            // External messages have a NULL author. Saving the workspace must
+            // neither attribute them to the editor nor replay connector alerts.
+            $knownActivity = array_key_exists($activityId, $previousActivityAuthors);
+            $authorId = $knownActivity ? $previousActivityAuthors[$activityId] : (int)$user['id'];
+            if ($knownActivity && $authorId === null && empty($row['authorId'])) $author = '';
+            $insertActivity->execute([$activityId, crm_text($row['siteId'] ?? '', 36) ?: null, crm_text($row['taskId'] ?? '', 36) ?: null, $type, $channel, $direction, $externalKey, crm_text($row['subject'] ?? '', 500), crm_required_text($row['text'] ?? '', 'текст записи', 20000), empty($row['read']) ? 0 : 1, !empty($row['ignored']) ? 1 : 0, json_encode($attachments, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), json_encode($recipients, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $delivery, crm_text($row['deliveryError'] ?? '', 1000), crm_sql_datetime($row['createdAt'] ?? '') ?? date('Y-m-d H:i:s'), $authorId, $author ?: null]);
+            if (!$knownActivity && !$initialize && $type !== 'system' && $direction === 'internal') {
                 if (empty($row['taskId']) && !empty($row['siteId'])) {
                     crm_push_notify_lead_activity((string)$row['siteId'], $activityId, 'Новая запись по заявке', crm_text($row['text'] ?? '', 300), $recipients, (int)$user['id']);
-                } elseif ($direction === 'internal') foreach ($recipients as $recipientId) if ($recipientId !== (string)($user['employeeId'] ?? '')) {
+                } else foreach ($recipients as $recipientId) if ($recipientId !== (string)($user['employeeId'] ?? '')) {
                     crm_push_emit_for_employee($recipientId, 'message', 'Новый комментарий к задаче', crm_text($row['text'] ?? '', 300), '#task/' . $row['taskId'], 'activity:all:' . $activityId);
                 }
                 if (!empty($row['taskId'])) crm_push_emit_all('message', 'Новая запись по задаче', crm_text($row['text'] ?? '', 300), '#task/' . $row['taskId'], 'activity:all:' . $activityId, (int)$user['id']);

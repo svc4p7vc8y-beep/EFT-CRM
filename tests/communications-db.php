@@ -47,7 +47,47 @@ try {
     $db->prepare("UPDATE crm_clients SET notes='Edited' WHERE id=?")->execute([$client]);
     $q=$db->prepare('SELECT avito_avatar_url FROM crm_clients WHERE id=?');$q->execute([$client]);if($q->fetchColumn()!=='https://www.avito.st/photo.png')throw new RuntimeException('Avatar missing');
     $public=crm_public_workspace();$found=array_values(array_filter($public['clients'],static fn($c)=>$c['id']===$client));if(($found[0]['avitoAvatar'] ?? '')!=='https://www.avito.st/photo.png')throw new RuntimeException('Avatar not exposed to UI');
-    echo "All channel notifications: recipients, preferences, deduplication, deep links, ignored messages, unassigned email and Avito avatar persistence passed\n";
+    // No real provider requests or subscriptions. Exercise both history and webhook imports.
+    $config = ['account_id'=>'123', 'chat_site_ids'=>['test-chat'=>$site]];
+    $before = (int)$db->query('SELECT COUNT(*) FROM crm_notifications')->fetchColumn();
+    foreach ([
+        ['created'=>time()-86400], ['created'=>(time()-86400)*1000], ['created'=>0],
+        ['type'=>'system'], ['type'=>'deleted'], ['isRead'=>true], ['direction'=>'out'], ['author_id'=>123],
+    ] as $case) {
+        $message = $case + ['id'=>crm_uuid(), 'created'=>time(), 'content'=>['text'=>'History']];
+        if (!crm_avito_import_message($config,'test-chat',$message,[],$key) || $key !== null) throw new RuntimeException('Unexpected history alert');
+    }
+    $workspace = json_decode(json_encode(crm_public_workspace(), JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
+    $editor = ['id'=>$users[2],'role'=>'owner','employeeId'=>$employees[2]];
+    crm_workspace_save($workspace, $editor, $workspace['workspaceRevision'], false);
+    if ((int)$db->query('SELECT COUNT(*) FROM crm_notifications')->fetchColumn() !== $before) throw new RuntimeException('Workspace save replayed messages');
+    if ((int)$db->query("SELECT COUNT(*) FROM crm_communications WHERE body='History' AND author_id IS NULL")->fetchColumn() !== 8) throw new RuntimeException('Lost history or incorrectly attributed to editor');
+
+    $subscribe = $db->prepare("INSERT INTO crm_push_subscriptions (user_id,endpoint_hash,endpoint,p256dh,auth_key) VALUES (?,?,?,'unused','unused')");
+    foreach (['phone','desktop'] as $name) $subscribe->execute([$users[0],hash('sha256',$name),$name]);
+    $message = ['id'=>crm_uuid(), 'created'=>time()-60, 'content'=>['text'=>'Fresh']];
+    if (!crm_avito_import_message($config,'test-chat',$message,[],$key) || !$key) throw new RuntimeException('Fresh message missed');
+    if (crm_avito_import_message($config,'test-chat',$message)) throw new RuntimeException('Webhook replay imported');
+    $calls = [];
+    $simulate = static function(array $device, string $payload, array $options) use (&$calls): string {
+        $name = $device['endpoint'];
+        $calls[$name] = ($calls[$name] ?? 0)+1;
+        if ($options['TTL'] > CRM_MESSAGE_LIFETIME-60 || $options['TTL'] < 1) return 'retry';
+        return $name === 'phone' && $calls[$name] === 1 ? 'retry' : 'sent';
+    };
+    if (crm_push_deliver(50,$key,$simulate) !== 1) throw new RuntimeException('First delivery failed');
+    $db->prepare('UPDATE crm_notifications SET next_attempt_at=NOW() WHERE event_key=?')->execute([$key]);
+    if (crm_push_deliver(50,$key,$simulate) !== 1 || $calls['phone'] !== 2 || $calls['desktop'] !== 1) throw new RuntimeException('Wrong device retried');
+    $message['id'] = crm_uuid();
+    crm_avito_import_message($config,'test-chat',$message,[],$key);
+    crm_push_read_lead($users[0],$lead);
+    if (!$key || crm_push_list($users[0])['leadUnread'] || crm_push_deliver(50,$key,$simulate)) throw new RuntimeException('Read deep link still notified');
+    if (!crm_push_list($users[1])['leadUnread']) throw new RuntimeException('Read changed another employee');
+    $message['id'] = crm_uuid();
+    crm_avito_import_message($config,'test-chat',$message,[],$key);
+    $db->prepare("UPDATE crm_communications SET occurred_at=DATE_SUB(NOW(),INTERVAL 1 DAY) WHERE external_key=?")->execute(['avito-'.$message['id']]);
+    if (!$key || crm_push_deliver(50,$key,$simulate) || array_sum($calls)!==3) throw new RuntimeException('Stale queue replayed');
+    echo "Channel notifications, silent history, workspace save, read links and per-device retries passed\n";
 } catch (Throwable $failure) {
     echo '::error::Communications fixture: '.str_replace(["\r","\n"], ' ', $failure->getMessage())." at line ".$failure->getLine()."\n";
     throw $failure;
