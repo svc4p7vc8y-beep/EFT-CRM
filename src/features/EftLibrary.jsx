@@ -4,6 +4,7 @@ import { materialUrl as url, loadAttachment } from './libraryFiles.js';
 import { attachmentError } from './attachment-input.js';
 import { InboxModal } from './SalesPanel.jsx';
 import { formatArea } from './salesAssistant.js';
+import { attachmentName, projectDescription as description } from './projectFeed.js';
 
 const materials=[
   ['panel.webp','СИП-панель с ОСП'],
@@ -18,9 +19,8 @@ const materials=[
 const tabs={projects:'Проекты',materials:'Стройматериалы',templates:'Ответы'};
 
 const normalize=text=>text.toLowerCase().replaceAll('ё','е').replaceAll('.',',').replaceAll('²','2');
-const description=p=>[p.name+' · '+p.meta.join(' · '),p.desc,p.included && 'Комплектация по каталогу ЭФТ — '+p.included].filter(Boolean).join('\n');
 
-export default function EftLibrary({initial,context,templates,recipient,files,message,limit,close,insert}) {
+export default function EftLibrary({initial,context,catalogStatus,templates,recipient,files,message,limit,close,insert}) {
   const [tab,setTab]=useState(initial);
   const [topic,setTopic]=useState('');
   const [query,setQuery]=useState('');
@@ -32,14 +32,14 @@ export default function EftLibrary({initial,context,templates,recipient,files,me
   const controller=useRef();
   useEffect(()=>()=>controller.current?.abort(),[]);
   const items=tab==='projects'?context.ranked:tab==='materials'?materials:templates;
-  const list=items.filter(p=>(!topic || (p.topic || 'Свои')===topic) && normalize([p.topic,p.name,p.title,p.tag,p.meta?.join(' '),p.text].filter(Boolean).join(' ')).includes(normalize(query.trim())));
+  const list=items.filter(p=>(!topic || (p.topic || 'Свои')===topic) && normalize([p.topic,p.name,p.title,p.tag,p.meta?.join(' '),p.text,p.number && '№ '+p.number].filter(Boolean).join(' ')).includes(normalize(query.trim())));
   const combined=[message,text].filter(Boolean).join('\n\n');
   function toggle(name) {
     setError('');
     setSelected(prev=>prev.includes(name)?prev.filter(n=>n!==name):prev.concat(name));
   }
   function pick(name,title) {
-    const attached=files.some(f=>f.name===name);
+    const attached=files.some(f=>f.name===attachmentName(name));
     return <button type="button" disabled={attached} onClick={()=>toggle(name)} aria-pressed={selected.includes(name)}>
       {(attached || selected.includes(name)) && <Check size={14}/>}{title}
     </button>;
@@ -65,6 +65,7 @@ export default function EftLibrary({initial,context,templates,recipient,files,me
   const tooLong=combined.length>limit;
   return <InboxModal className="eft-library" title="Библиотека ЭФТ" close={close}>
     <header><div><h2>Библиотека ЭФТ</h2><small>В черновик · {recipient}</small></div>
+      {tab==='projects' && catalogStatus && <small role="status">{catalogStatus} · {list.length} из {items.length}</small>}
       <button type="button" aria-label="Закрыть библиотеку" onClick={close}><X size={21}/></button>
     </header>
     <div className="eft-tools">
@@ -91,10 +92,13 @@ export default function EftLibrary({initial,context,templates,recipient,files,me
             {p.meta && <span>{[...new Set([p.meta[0],p.tag])].join(' · ')}</span>}
             {p.text && <p>{p.text}</p>}
             {p.plan && <button type="button" className="eft-plan" onClick={()=>setPreview({...p,image:p.plan})}>Смотреть план</button>}
+            {p.upperPlan && <button type="button" className="eft-plan" onClick={()=>setPreview({...p,image:p.upperPlan})}>{p.loft?'Антресоль':'Второй этаж'}</button>}
+            {p.link && <a className="eft-plan" href={p.link} target="_blank" rel="noopener noreferrer">Открыть на сайте ↗</a>}
           </div>
           <div className="eft-picks">
             {p.image && pick(p.image,p.meta?'Фасад':'Фото')}
-            {p.plan && pick(p.plan,'План')}
+            {p.plan && pick(p.plan,p.upperPlan?'1 этаж':'План')}
+            {p.upperPlan && pick(p.upperPlan,p.loft?'Антресоль':'2 этаж')}
             {copy && <button type="button" aria-pressed={text===copy} onClick={()=>setText(text===copy?'':copy)}>{text===copy && <Check size={14}/>}{p.text?'Текст':'Описание'}</button>}
           </div>
         </article>;
@@ -115,7 +119,7 @@ export default function EftLibrary({initial,context,templates,recipient,files,me
       <header><strong>{preview.name}</strong><button type="button" onClick={()=>setPreview(null)} aria-label="Закрыть просмотр"><X size={20}/></button></header>
       <img src={url(preview.image)} alt={preview.name}/>
       <p>{preview.meta?.join(' · ')}</p>
-      {pick(preview.image,preview.image===preview.plan?'План':preview.meta?'Фасад':'Фото')}
+      {pick(preview.image,preview.image===preview.upperPlan?(preview.loft?'Антресоль':'2 этаж'):preview.image===preview.plan?'План':preview.meta?'Фасад':'Фото')}
     </InboxModal>}
   </InboxModal>;
 }

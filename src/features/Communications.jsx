@@ -5,7 +5,9 @@ import { lazy, Suspense } from 'react';
 import extraTemplates from './eft-quick.json';
 import { FolderOpen, PanelRight, Sparkles } from 'lucide-react';
 import { SalesPanel, useWideInbox } from './SalesPanel.jsx';
-import { salesContext } from './salesAssistant.js';
+import { catalog, salesContext } from './salesAssistant.js';
+import { siteCatalog } from './projectFeed.js';
+import { crmApi, serverMode } from '../app/api.js';
 import { parseBrief } from './avitoBrief.js';
 import { BriefCard, DraftPreview, DialogList } from './InboxParts.jsx';
 import { ClientAvatar } from '../components/ClientAvatar.jsx';
@@ -171,13 +173,27 @@ export function Communications({ state, search, command, runtime = { mode: 'demo
   const thread = useMemo(()=>[...(current?.messages||[])].reverse(),[current]);
   const gallery = useMemo(()=>thread.flatMap(avitoPhotos),[thread]);
   const sendChannel=chosenChannel || thread.findLast(m=>['email','avito','telegram','whatsapp','max'].includes(m.channel))?.channel || 'email';
-  const context=useMemo(()=>salesContext(thread,briefs,active),[thread,briefs,active]);
-  const draft=mailFolder==='all' ? context.draft : null;
   const wide=useWideInbox();
   const [collapsed,setCollapsed]=useState(false);
   const [drawer,setDrawer]=useState(false);
   const [aiTab,setAiTab]=useState('');
   const [library,setLibrary]=useState('');
+  const [feed,setFeed]=useState({rows:catalog,status:''});
+  const refreshProjects=Boolean(library || aiTab);
+  useEffect(()=>{
+    if (!serverMode) return;
+    if (!refreshProjects && feed.rows!==catalog) return;
+    const controller=new AbortController();
+    setFeed(prev=>({...prev,status:'Обновляем каталог…'}));
+    crmApi.siteProjects(controller.signal).then(result=>{
+      if (!controller.signal.aborted) setFeed({rows:siteCatalog(result.projects),status:result.stale?'Резервная копия':'С сайта'});
+    }).catch(()=>{
+      if (!controller.signal.aborted) setFeed(prev=>({...prev,status:'Нет связи с каталогом. Показана сохранённая копия'}));
+    });
+    return ()=>controller.abort();
+  },[refreshProjects]);
+  const context=useMemo(()=>salesContext(thread,briefs,active,feed.rows),[thread,briefs,active,feed.rows]);
+  const draft=mailFolder==='all' ? context.draft : null;
   const cardOpen=Boolean(current && (wide ? !collapsed : drawer));
   const destination=activeGroup?.channel || sendChannel;
   const conversationFiles=useMemo(()=>thread.flatMap(item=>filesOf(item).map(file=>({...file,siteId:item.siteId}))).reverse(),[thread]);
@@ -386,7 +402,7 @@ export function Communications({ state, search, command, runtime = { mode: 'demo
         restore={draft && draft.item.id===hiddenDraft && !message && !replyTo && draft.item.channel===destination
           ? ()=>{setHiddenDraft('');setDrawer(false);} : null}/>}
       {library && current && <Suspense fallback={<span role="status">Открываем библиотеку…</span>}>
-        <EftLibrary key={activeId+'|'+destination} initial={library} context={context} templates={[...templates,...extraTemplates]}
+        <EftLibrary key={activeId+'|'+destination} initial={library} context={context} catalogStatus={feed.status} templates={[...templates,...extraTemplates]}
           recipient={[client?.name,channelName(destination)].filter(Boolean).join(' · ')}
           message={message} files={files} limit={destination==='avito'?1000:20000}
           close={()=>setLibrary('')} insert={insertMaterials}/>

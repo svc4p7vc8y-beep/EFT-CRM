@@ -37,7 +37,7 @@ function inferType(text) {
   return 'house';
 }
 
-export function salesContext(thread,briefs,site) {
+export function salesContext(thread,briefs,site,available=catalog) {
   const saved=site?.buildingBrief || {};
   const messages=thread.filter(m=>['avito','max','email','telegram','whatsapp'].includes(m.channel)
     && ['incoming','outgoing'].includes(m.direction) && !m.ignored && !/^\[Системное сообщение\]/.test(m.text || ''));
@@ -55,9 +55,9 @@ export function salesContext(thread,briefs,site) {
     (/^\d+$/.test(saved.bedrooms) ? Number(saved.bedrooms) : undefined);
   const kind=inferType([texts[0],values.house,saved.buildingType].filter(Boolean).join(' '));
   const facts={kind,area,bedrooms};
-  const ranked=[...catalog].sort((a,b)=>rank(a,facts)-rank(b,facts));
+  const ranked=[...available].sort((a,b)=>rank(a,facts)-rank(b,facts));
   const best=ranked[0];
-  const fit=area && best.area && matchesType(best,kind) && Math.abs(best.area-area)<=Math.min(area*0.25,15) &&
+  const fit=area && best?.area && matchesType(best,kind) && Math.abs(best.area-area)<=Math.min(area*0.25,15) &&
     (bedrooms==null || best.bedrooms===bedrooms) && !/кирпич|газобетон|бревн|брус/i.test(values.house || '');
   const suggestion=fit ? best : null;
   const context={...facts,brief,ranked,suggestion,item, draft:null,step:''};

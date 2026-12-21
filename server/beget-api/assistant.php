@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__.'/project_catalog.php';
 
 // Draft-only integration. No delivery clients, CRM mutations or tool calls are exposed to the model.
 const EFT_AI_MODELS = ['openai'=>['gpt-5-mini','gpt-4.1-mini'], 'yandex'=>['yandexgpt-5.1','yandexgpt-lite']];
@@ -63,7 +64,8 @@ function eft_ai_catalog(): array {
         return json_decode(file_get_contents($base.'/'.$name.'.json'),true,32,JSON_THROW_ON_ERROR);
     };
     $projects=[];
-    foreach ($read('eft-projects') as $p) {
+    $live=PHP_SAPI==='cli' ? null : eft_site_catalog()['projects'];
+    foreach ($live??$read('eft-projects') as $p) {
         $projects[$p['id']]=[$p['name'],$p['tag'],$p['meta'],$p['desc'],$p['included']??'',!empty($p['plan'])];
     }
     return [$projects,array_column($read('eft-knowledge'),'text')];
@@ -170,6 +172,12 @@ function eft_ai_usage(?int $reserveLimit=null): int {
 function eft_ai_endpoint(string $action,string $method): void {
     $adminRoute=in_array($action,['assistant.settings','assistant.knowledge'],true);
     $user=crm_require_capability($adminRoute?'integrations.manage':'clients.manage');
+    if ($method==='GET' && in_array($action,['assistant.projects','assistant.projectImage'],true)) {
+        session_write_close();
+        $result=eft_site_catalog($action==='assistant.projects');
+        if ($action==='assistant.projectImage') eft_site_attachment($result['projects']??[],(string)($_GET['file']??''));
+        crm_json(['ok'=>true]+$result);
+    }
     $admin=crm_can($user,'integrations.manage');
     $config=crm_integration_config('assistant');
     if ($action==='assistant.status' && $method==='GET') {

@@ -43,6 +43,8 @@ jobs:
         run: find server -name '*.php' -print0 | xargs -0 -n1 php -l
       - name: Test draft assistant offline
         run: php tests/assistant.php
+      - name: Test website catalogue refresh and fallback
+        run: php tests/project-catalog.php
       - name: Test Avito uploads and avatars
         run: php tests/avito-outgoing.php
       - name: Test forwarded MAX documents
@@ -63,7 +65,7 @@ jobs:
           cp -R dist/. release/
           cp server/beget-root.htaccess.example release/.htaccess
           cp server/beget-api/index.php server/beget-api/api.php server/beget-api/bootstrap.php server/beget-api/chat.php server/beget-api/mail.php server/beget-api/avito.php server/beget-api/communications_check.php server/beget-api/max_media.php server/beget-api/max_media_rescue.php server/beget-api/push.php server/beget-api/notifications_cron.php server/beget-api/install.php server/beget-api/schema.sql release/api/
-          cp server/beget-api/max_alerts.php server/beget-api/assistant.php release/api/
+          cp server/beget-api/max_alerts.php server/beget-api/assistant.php server/beget-api/project_catalog.php release/api/
           cp src/features/eft-projects.json src/features/eft-knowledge.json release/api/
           cp -R server/beget-api/vendor release/api/vendor
           cp server/beget-api/.htaccess.example release/api/.htaccess

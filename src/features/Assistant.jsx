@@ -5,6 +5,7 @@ import { InboxModal } from './SalesPanel.jsx';
 import { assistantHistory, projectSelection } from './assistantHistory.js';
 import { attachmentError } from './attachment-input.js';
 import { loadAttachment, materialUrl } from './libraryFiles.js';
+import { attachmentName } from './projectFeed.js';
 
 const providers={local:'Локальные подсказки',openai:'OpenAI',yandex:'Яндекс AI Studio'};
 const styles={natural:'Естественно',short:'Коротко',warm:'Теплее',expert:'Как специалист',projects:'Подбор проекта',objection:'Возражение',followup:'Вернуться к диалогу'};
@@ -150,7 +151,7 @@ export default function Assistant({initial,context,thread,client,channel,channel
     } catch(e) {if(!abort.signal.aborted){setError(e.message);setBusy(false);}}
   }
   function pick(file,title) {
-    return <button type="button" disabled={busy || files.some(f=>f.name===file)} aria-pressed={selected.includes(file)}
+    return <button type="button" disabled={busy || files.some(f=>f.name===attachmentName(file))} aria-pressed={selected.includes(file)}
       onClick={()=>setSelected(items=>items.includes(file)?items.filter(f=>f!==file):[...items,file])}>
       {selected.includes(file) && <Check size={14}/>}{title}
     </button>;
@@ -179,7 +180,7 @@ export default function Assistant({initial,context,thread,client,channel,channel
             <small>{message?'Текст будет добавлен к вашему черновику. ':''}{combined.length} из {limit} символов{result.tokens?' · '+result.tokens+' токенов':''}</small>
             {suggestions.map(p=><article className="ai-project" key={p.id}>
               <img src={materialUrl(p.image)} alt={p.name}/><div><strong>{p.name}</strong><p>{p.reason}</p>
-                <div className="ai-actions">{pick(p.image,'Фасад')}{p.plan && pick(p.plan,'План')}</div></div>
+                <div className="ai-actions">{pick(p.image,'Фасад')}{p.plan && pick(p.plan,'План')}{p.upperPlan && pick(p.upperPlan,p.loft?'Антресоль':'2 этаж')}</div></div>
             </article>)}
           </>}
           {cloud?<div className="ai-input">

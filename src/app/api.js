@@ -71,6 +71,8 @@ async function request(action, { method = 'GET', body, signal, query } = {}) {
 }
 
 export const crmApi = {
+  siteProjects: signal => request('assistant.projects',{signal}),
+  projectImageUrl: file => actionUrl('assistant.projectImage',{file}),
   filesList: (siteId = '') => request('files.list', { query: { siteId } }),
   filesUpload: (file, siteId = '') => { const body = new FormData(); body.append('file', file); if (siteId) body.append('siteId', siteId); return request('files.upload', { method: 'POST', body }); },
   filesMove: (id, siteId = '') => request('files.move', { method: 'POST', body: { id, siteId } }),
