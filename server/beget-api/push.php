@@ -58,12 +58,52 @@ function crm_push_emit_all(string $kind, string $title, string $body, string $ta
     }
 }
 
+const CRM_PUSH_CHANNELS = [
+    'email'=>'Почта', 'telegram'=>'Telegram', 'max'=>'MAX', 'avito'=>'Авито', 'whatsapp'=>'WhatsApp',
+];
+
+function crm_push_incoming_title(string $label, array $event): string {
+    $clean = static fn($value) => is_scalar($value) ? trim(preg_replace('/\s+/u', ' ', (string)$value) ?? '') : '';
+    $client = $clean($event['client_name'] ?? '');
+    $site = $clean($event['site_name'] ?? '');
+    $sender = $ad = '';
+    foreach ((array)json_decode((string)($event['attachments_json'] ?? ''), true) as $entry) {
+        if (!is_array($entry)) continue;
+        if (($entry['kind'] ?? '') === 'sender') $sender = $clean($entry['name'] ?? '');
+        if (($entry['kind'] ?? '') === 'avito_ad') $ad = $clean($entry['title'] ?? '');
+    }
+    $defaults = ['', $label, 'Клиент', 'Клиент '.$label, 'Собеседник '.$label];
+    if (in_array($client, $defaults, true)) $client = in_array($sender, $defaults, true) ? 'Клиент' : $sender;
+    $brief = json_decode((string)($event['building_brief_json'] ?? ''), true);
+    $type = $clean($brief['buildingType'] ?? '');
+    $area = $clean($brief['approxArea'] ?? '');
+    if (!preg_match('/^[0-9]{1,6}(?:[.,][0-9]{1,2})?$/D', $area) || (float)str_replace(',', '.', $area) <= 0) $area = '';
+    if (in_array($site, ['', $label, 'Обращение из '.$label, $ad], true)) {
+        // A new conversation often has only a generic listing title. Use
+        // an explicit house size, never an arbitrary number from the message.
+        if ($area === '' && $type === '' && preg_match('/\bдом\s+(?:площадью\s+)?([1-9]\d{0,4}(?:[.,]\d{1,2})?)\s*(?:м²|м2|кв\.?\s*м)(?![\p{L}\d])/iu', (string)($event['body'] ?? ''), $match)) {
+            $type = 'Дом';
+            $area = $match[1];
+        }
+        $site = $type;
+        if ($site === '' && $area === '') $site = $ad ?: ($event['channel'] === 'email' ? $clean($event['subject'] ?? '') : '');
+    }
+    if ($area !== '' && !preg_match('/м\s*(?:²|2)|кв\.?\s*м/iu', $site)) {
+        $site = trim($site.' '.str_replace('.', ',', $area).' м²');
+    }
+    $short = static fn(string $text, int $max) => mb_strlen($text) > $max ? rtrim(mb_substr($text, 0, $max-1)).'…' : $text;
+    return implode(' · ', array_unique(array_filter([$label, $short($client, 42), $short($site, 70)])));
+}
+
 function crm_push_details(string $title, string $targetPath, string $eventKey): array {
     static $contexts = [];
     $path = explode('?', $targetPath, 2)[0];
-    $context = '';
+    // Incoming titles already contain their client and site. Keep the same
+    // snapshot in Web Push and the notification list, including after a rename.
+    $incomingTitle = preg_match('/^(?:lead-message|message|max):/', $eventKey)
+        && in_array(explode(' · ', $title, 2)[0], CRM_PUSH_CHANNELS, true);
     $contextKey = $path === '#communications' ? $path . ':' . $eventKey : $path;
-    if (!array_key_exists($contextKey, $contexts)) {
+    if (!$incomingTitle && !array_key_exists($contextKey, $contexts)) {
         $row = null;
         if (preg_match('~^#client/([A-Za-z0-9%_-]+)$~', $path, $match)) {
             $query = crm_db()->prepare('SELECT c.display_name AS client_name, s.name AS site_name FROM crm_leads l JOIN crm_sites s ON s.id=l.site_id JOIN crm_clients c ON c.id=s.client_id WHERE l.id=?');
@@ -81,7 +121,7 @@ function crm_push_details(string $title, string $targetPath, string $eventKey): 
         $parts = array_filter([(string)($row['client_name'] ?? ''), (string)($row['site_name'] ?? '')]);
         $contexts[$contextKey] = $parts ? implode(' · ', $parts) : ($path === '#communications' && $row ? 'Без клиента' : (string)($row['task_name'] ?? ''));
     }
-    $context = $contexts[$contextKey];
+    $context = $incomingTitle ? '' : $contexts[$contextKey];
     if ($context !== '' && !str_starts_with($title, $context . ' — ')) $title = $context . ' — ' . $title;
     if (!str_contains($targetPath, '?')) {
         $eventId = '';
@@ -188,8 +228,11 @@ function crm_push_read_lead(int $userId, string $leadId): void {
 // generate an outbound alert, even when a provider replays the same message.
 function crm_push_notify_site(string $siteId, string $eventId, ?array $author = null): ?string {
     $db=crm_db();
-    $q=$db->prepare('SELECT channel,direction,is_ignored,body,subject,attachments_json,occurred_at,author_id,delivery_status FROM crm_communications WHERE id=?');
-    $q->execute([$eventId]);
+    $siteId=crm_resolve_site($siteId);
+    $q=$db->prepare('SELECT a.channel,a.direction,a.is_ignored,a.body,a.subject,a.attachments_json,a.occurred_at,a.author_id,a.delivery_status,
+        c.display_name AS client_name,s.name AS site_name,s.building_brief_json
+        FROM crm_communications a LEFT JOIN crm_sites s ON s.id=? LEFT JOIN crm_clients c ON c.id=s.client_id WHERE a.id=?');
+    $q->execute([$siteId,$eventId]);
     $event=$q->fetch();
     if (!$event || $event['is_ignored'] || !crm_push_message_ttl($event['occurred_at'])) return null;
     $authorId = (int)($author['id'] ?? 0);
@@ -197,10 +240,9 @@ function crm_push_notify_site(string $siteId, string $eventId, ?array $author = 
         if ($event['direction'] !== 'incoming') return null;
     } elseif (!$authorId || (int)$event['author_id'] !== $authorId ||
               !crm_push_sent_message($event)) return null;
-    $siteId=crm_resolve_site($siteId);
     $channel=(string)$event['channel'];
-    $label=['email'=>'Почта','telegram'=>'Telegram','max'=>'MAX','avito'=>'Авито','whatsapp'=>'WhatsApp','note'=>'Заметка','call'=>'Звонок'][$channel] ?? $channel;
-    $title=$authorId ? ($author['displayName'] ?? 'Сотрудник').' · '.$label : 'Новое сообщение · '.$label;
+    $label=CRM_PUSH_CHANNELS[$channel] ?? ['note'=>'Заметка','call'=>'Звонок'][$channel] ?? $channel;
+    $title=$authorId ? ($author['displayName'] ?? 'Сотрудник').' · '.$label : crm_push_incoming_title($label, $event);
     $body=crm_push_preview((string)$event['body'], (string)$event['subject'], (string)$event['attachments_json']);
     $target='#communications?message='.$eventId;$key='message:'.$eventId;
     if ($siteId!=='') {

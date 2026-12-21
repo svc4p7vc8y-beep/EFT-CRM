@@ -32,9 +32,11 @@ try {
         $id=crm_uuid();
         $db->prepare("INSERT INTO crm_communications (id,site_id,activity_type,channel,direction,external_key,body,attachments_json,occurred_at) VALUES (?,?,'message',?,'incoming',?,'Attachment message','[]',NOW())")->execute([$id,$site,$channel,$id]);
         crm_push_notify_site($site,$id);crm_push_notify_site($site,$id);
-        $q=$db->prepare('SELECT user_id,target_path FROM crm_notifications WHERE event_key=?');$q->execute(['lead-message:'.$id]);$rows=$q->fetchAll();
+        $q=$db->prepare('SELECT user_id,target_path,title FROM crm_notifications WHERE event_key=?');$q->execute(['lead-message:'.$id]);$rows=$q->fetchAll();
         $ids=array_map('intval',array_column($rows,'user_id'));
         if (!in_array($users[0],$ids,true) || !in_array($users[1],$ids,true) || in_array($users[2],$ids,true) || count($ids)!==2) throw new RuntimeException('Notification recipients or deduplication failed: '.$channel);
+        $label=['avito'=>'Авито','email'=>'Почта','max'=>'MAX','telegram'=>'Telegram','whatsapp'=>'WhatsApp'][$channel];
+        if ($rows[0]['title']!==$label.' · Photo client · House' || crm_push_list($users[0])['items'][0]['title']!==$rows[0]['title']) throw new RuntimeException('Client notification title: '.$channel);
         if (!str_contains($rows[0]['target_path'],'#client/'.$lead.'?event='.$id)) throw new RuntimeException('Missing message deep link');
         $db->prepare('UPDATE crm_communications SET is_ignored=1 WHERE id=?')->execute([$id]);
         $db->prepare('DELETE FROM crm_notifications WHERE event_key=?')->execute(['lead-message:'.$id]);crm_push_notify_site($site,$id);
@@ -127,6 +129,25 @@ try {
     $id=crm_uuid();
     $insert->execute([$id,$site,$id,'Ошибка отправки','error',$author['id']]);
     if (crm_push_notify_site($site,$id,$author)!==null) throw new RuntimeException('Failed message notified');
+    // Real incoming path with a generic ad title and an explicitly stated house size.
+    $db->prepare('UPDATE crm_clients SET display_name=? WHERE id=?')->execute(['Клиент Авито',$client]);
+    $db->prepare('UPDATE crm_sites SET name=? WHERE id=?')->execute(['Дома под ключ',$site]);
+    $meta=json_encode([['kind'=>'sender','name'=>'Александр'],['kind'=>'avito_ad','title'=>'Дома под ключ']],JSON_UNESCAPED_UNICODE);
+    $id=crm_uuid();
+    $body='Здравствуйте! Сколько стоит одноэтажный дом 90 м² под ключ?';
+    $db->prepare("INSERT INTO crm_communications (id,site_id,activity_type,channel,direction,external_key,body,attachments_json,occurred_at,is_read) VALUES (?,?,'message','avito','incoming',?,?,?,NOW(),0)")->execute([$id,$site,$id,$body,$meta]);
+    $key=crm_push_notify_site($site,$id);
+    $previews=[];
+    if (!$key || crm_push_deliver(50,$key,$collect)!==2) throw new RuntimeException('Client push delivery');
+    $expected='Авито · Александр · Дом 90 м²';
+    foreach ($previews as $payload) {
+        if ($payload['title']!==$expected || $payload['body']!==$body || $payload['url']!=='#client/'.$lead.'?event='.$id) throw new RuntimeException('Wrong client push preview');
+    }
+    if (crm_push_list($users[0])['items'][0]['title']!==$expected) throw new RuntimeException('Duplicate client context in popup');
+    $data=['channel'=>'avito','attachments_json'=>$meta,'body'=>'Участок 1000 м² в 300 км от города'];
+    if (crm_push_incoming_title('Авито',$data)!=='Авито · Александр · Дома под ключ') throw new RuntimeException('Unrelated measurements in title');
+    $data['building_brief_json']=json_encode(['buildingType'=>'Баня','approxArea'=>'37.5']);
+    if (crm_push_incoming_title('Авито',$data)!=='Авито · Александр · Баня 37,5 м²') throw new RuntimeException('Brief title');
     echo "Channel notifications, silent history, workspace save, read links and per-device retries passed\n";
 } catch (Throwable $failure) {
     echo '::error::Communications fixture: '.str_replace(["\r","\n"], ' ', $failure->getMessage())." at line ".$failure->getLine()."\n";

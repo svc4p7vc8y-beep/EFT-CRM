@@ -18,6 +18,12 @@ import { runInNewContext } from 'node:vm';
 
 const source = readFileSync(new URL('../public/push-sw.js', import.meta.url), 'utf8');
 
+test('the installed app uses the full CRM name even in compact views', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../public/manifest.webmanifest', import.meta.url), 'utf8'));
+  assert.equal(manifest.name, 'ЭФТ CRM');
+  assert.equal(manifest.short_name, manifest.name);
+});
+
 test('push opens the precise client, task and chat destination', async () => {
   const listeners = {};
   const shown = [];
@@ -25,7 +31,7 @@ test('push opens the precise client, task and chat destination', async () => {
     addEventListener: (name, callback) => { listeners[name] = callback; },
     registration: {
       scope: 'https://crm.eftsip.ru/',
-      showNotification: async (_title, options) => { shown.push(options); },
+      showNotification: async (title, options) => { shown.push({ title, ...options }); },
     },
   };
   runInNewContext(source, { self, URL });
@@ -37,8 +43,9 @@ test('push opens the precise client, task and chat destination', async () => {
   ];
   for (const destination of destinations) {
     let pending;
-    listeners.push({ data: { json: () => ({ title: 'CRM', body: 'Сколько стоит дом 90 м²?', url: destination }) }, waitUntil: (promise) => { pending = promise; } });
+    listeners.push({ data: { json: () => ({ title: 'Авито · Александр · Дом 90 м²', body: 'Сколько стоит дом 90 м²?', url: destination }) }, waitUntil: (promise) => { pending = promise; } });
     await pending;
+    assert.equal(shown.at(-1).title, 'Авито · Александр · Дом 90 м²');
     assert.equal(shown.at(-1).body, 'Сколько стоит дом 90 м²?');
     assert.equal(shown.at(-1).data.url, destination);
   }
