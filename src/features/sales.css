@@ -85,6 +85,35 @@
 .eft-zoom>div {text-align:center;padding-bottom:12px}
 .eft-zoom img {width:100%;max-height:65dvh;object-fit:contain}
 .eft-zoom p {margin:8px}
+.eft-tools{max-height:38dvh;overflow:auto}
+.eft-filters{display:flex;align-items:end;justify-content:space-between;gap:8px 14px;flex-wrap:wrap;width:100%;border-top:1px solid var(--line);padding-top:10px}
+.eft-filters fieldset{border:0;min-width:0;padding:0;margin:0}
+.eft-filters legend{color:var(--dialog-subtle);font-size:12px;font-weight:600;padding:0 0 5px}
+.eft-filters fieldset>div{display:flex;gap:4px;flex-wrap:wrap}
+.eft-tools .eft-filters input,.eft-filters fieldset button{box-sizing:border-box;height:36px;border:1px solid var(--line);border-radius:8px;background:var(--dialog-soft);color:var(--dialog-ink);font-variant-numeric:tabular-nums}
+.eft-tools .eft-filters input{width:84px;padding:0 9px}
+.eft-tools .eft-filters input[aria-invalid=true]{border-color:#d97d61}
+.eft-filters fieldset button{min-width:36px;padding:0 7px}
+.eft-filters fieldset button[aria-pressed=true]{color:white;background:#236345;box-shadow:none;border-color:#236345}
+.eft-filters .eft-reset{font-size:13px;color:var(--inbox-accent)}
+.eft-info .eft-title{color:inherit;text-decoration:none}
+.eft-title:hover{text-decoration:underline}
+.eft-empty{grid-column:1/-1;text-align:center;padding:24px 0}
+.eft-price{display:grid;gap:5px;margin:auto 12px 10px;padding:10px;border-radius:10px;text-decoration:none;color:var(--inbox-accent);background:var(--inbox-active);border:1px solid transparent}
+.eft-price:hover,.eft-price:focus-visible{border-color:currentColor}
+.eft-price b,.eft-price span{display:flex;justify-content:space-between;align-items:center;gap:4px;flex-wrap:wrap;font-size:12px}
+.eft-price strong{color:var(--dialog-ink);white-space:nowrap;font-size:13px}
+.eft-price + .eft-picks{margin-top:0}
+@media(max-width:760px){
+  .eft-library header>div{flex:1}
+  .eft-library header [role=status]{max-width:40%;white-space:normal;text-align:right;font-size:12px}
+  .eft-filters{gap:7px 10px;padding-top:7px}
+  .eft-tools .eft-filters input{width:69px;font-size:16px}
+  .eft-filters fieldset:nth-of-type(2){order:3}
+  .eft-filters .eft-reset{order:4;min-height:36px}
+  .eft-filters fieldset button{min-width:34px}
+  .eft-tools>div{max-width:100%;overflow-x:auto}
+}
 @media(max-width:900px) {
   .eft-list {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
